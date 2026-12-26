@@ -45,6 +45,17 @@ test('saved progress from the first version survives the update', async ({ page 
   await expect(page.getByText('My Scotch')).toBeVisible();
 });
 
+test('a mix of old and new files repairs itself, and a lasting failure is explained', async ({ page }) => {
+  let stale = 1;
+  await page.route('**/js/core.js', r => (stale-- > 0 ? r.fulfill({ contentType: 'text/javascript', body: 'export const old = 1;' }) : r.continue()));
+  await page.goto('/');
+  await expect(page.locator('.train-now')).toBeVisible();
+  stale = Infinity;
+  await page.reload();
+  await expect(page.locator('#start')).toContainText('could not start');
+  page.errors.length = 0; // the failed starts above are the point of this test
+});
+
 test('learn: every move has a reason, wrong moves are refused, the plan is shown', async ({ page }) => {
   await page.goto('/#/lines');
   await page.getByRole('link', { name: /3...Bf5 new/ }).tap();

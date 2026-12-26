@@ -11,12 +11,25 @@
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="stylesheet" href="style.css">
+<script>
+// If the app does not start, the browser may hold a mix of old and new files: fetch them all again, once.
+addEventListener('error', async () => {
+  const start = document.querySelector('#start');
+  if (!start) return; // already running
+  if (!sessionStorage.getItem('refetched')) {
+    sessionStorage.setItem('refetched', '1');
+    const files = performance.getEntriesByType('resource').map(r => r.name).filter(n => /\.(js|css)$/.test(n));
+    await Promise.allSettled([location.href, ...files].map(u => fetch(u, { cache: 'reload' })));
+    location.reload();
+  } else start.textContent = 'Linewright could not start. Check your connection, then reload the page. Your progress is safe.';
+}, true);
+</script>
 <script type="module" src="js/app.js"></script>
 </head>
 <body>
 <header class="top"><a href="#/"><img src="icons/icon.svg" alt="" width="28" height="28">Linewright</a><a href="#/settings">Settings</a></header>
 <nav aria-label="Main"><a href="#/">Train</a><a href="#/lines">Lines</a><a href="#/games">Games</a><a href="#/progress">Progress</a></nav>
 <p id="notice" role="alert" hidden></p>
-<main><p>Loading...</p><noscript>Linewright needs JavaScript to run.</noscript></main>
+<main><p id="start">Loading...</p><noscript>Linewright needs JavaScript to run.</noscript></main>
 </body>
 </html>

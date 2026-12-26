@@ -787,6 +787,7 @@ function route() {
 load();
 save();
 route();
+sessionStorage.removeItem('refetched');
 addEventListener('hashchange', () => { say(''); route(); });
 addEventListener('storage', load); // another tab saved progress
 navigator.storage?.persist?.();
