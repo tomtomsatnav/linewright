@@ -1,0 +1,90 @@
+{
+ "version": 1,
+ "cards": {
+  "london-main:w:0": {
+   "box": 3,
+   "due": "2026-12-25"
+  },
+  "london-qb6:w:0": {
+   "box": 1,
+   "due": "2026-12-26"
+  },
+  "london-qb6:w:12": {
+   "box": 1,
+   "due": "2026-12-27"
+  },
+  "london-bf5:w:0": {
+   "box": 2,
+   "due": "2026-12-28"
+  },
+  "london-bd6:w:0": {
+   "box": 2,
+   "due": "2026-12-28"
+  },
+  "london-kings-indian:w:0": {
+   "box": 2,
+   "due": "2026-12-28"
+  },
+  "caro-advance:b:0": {
+   "box": 1,
+   "due": "2026-12-26"
+  },
+  "caro-classical:b:21": {
+   "box": 2,
+   "due": "2026-12-29"
+  },
+  "caro-exchange:b:0": {
+   "box": 2,
+   "due": "2026-12-29"
+  },
+  "caro-panov:b:0": {
+   "box": 2,
+   "due": "2026-12-29"
+  },
+  "caro-two-knights:b:13": {
+   "box": 2,
+   "due": "2026-12-29"
+  },
+  "caro-fantasy:b:11": {
+   "box": 2,
+   "due": "2026-12-29"
+  },
+  "italian-quiet:w:0": {
+   "box": 4,
+   "due": "2026-12-26"
+  },
+  "kid-classical:b:9": {
+   "box": 1,
+   "due": "2026-12-26"
+  }
+ },
+ "streak": {
+  "last": "2026-12-25",
+  "count": 4
+ },
+ "custom": [
+  {
+   "id": "my-abc-0",
+   "name": "My Scotch",
+   "side": "w",
+   "opening": "My lines",
+   "moves": [
+    {
+     "san": "e4",
+     "why": "Centre."
+    },
+    {
+     "san": "e5",
+     "why": ""
+    },
+    {
+     "san": "Nf3",
+     "why": ""
+    }
+   ]
+  }
+ ],
+ "excluded": [
+  "italian"
+ ]
+}

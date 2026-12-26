@@ -1,7 +1,7 @@
 // Invented games in the exact shape api.chess.com returned on 2026-12-26.
 const game = ({ white = 'SamplePlayer', black = 'rival', result, eco, moves, end, rules = 'chess', id }) => ({
   url: `https://www.chess.com/game/live/${id}`,
-  pgn: `[Event "Live Chess"]\n[Site "Chess.com"]\n[Date "2026.11.05"]\n[White "${white}"]\n[Black "${black}"]\n[Result "${result}"]\n[ECOUrl "https://www.chess.com/openings/${eco}"]\n[UTCDate "2026.11.05"]\n[Link "https://www.chess.com/game/live/${id}"]\n\n${
+  pgn: `[Event "Live Chess"]\n[Site "Chess.com"]\n[Date "2026.11.05"]\n[White "${white}"]\n[Black "${black}"]\n[Result "${result}"]\n[ECOUrl "https://www.chess.com/openings/${eco}"]\n[UTCDate "2026.11.05"]\n[TimeControl "600"]\n[WhiteElo "510"]\n[BlackElo "520"]\n[Link "https://www.chess.com/game/live/${id}"]\n\n${
     moves.split(' ').map((m, i) => `${(i >> 1) + 1}${i % 2 ? '...' : '.'} ${m} {[%clk 0:09:5${i % 10}.1]}`).join(' ')} ${result}\n`,
   end_time: Date.parse(end) / 1000, rules, time_class: 'rapid',
   white: { username: white }, black: { username: black },
@@ -22,6 +22,7 @@ export const RESPONSES = {
   ] },
   [`${base}/2026/12`]: { games: [
     game({ id: 6, white: 'rival', black: 'SamplePlayer', result: '0-1', eco: 'Caro-Kann-Defense', moves: 'e4 c6 d4 d5 Nc3 Nf6', end: '2026-12-20T10:00:00Z' }),
+    game({ id: 7, result: '0-1', eco: 'Kings-Pawn-Opening', moves: 'e4 e5 Nf3 Nc6 Nxe5 Nxe5', end: '2026-12-21T10:00:00Z' }), // hangs a knight on move 3
   ] },
 };
 export const samplePgn = RESPONSES[`${base}/2026/11`].games.slice(0, 3).map(g => g.pgn).join('\n');

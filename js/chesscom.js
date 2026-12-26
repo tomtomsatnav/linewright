@@ -3,12 +3,13 @@ import { splitPgn, gameRecord, playMoves } from './core.js';
 
 const API = 'https://api.chess.com/pub/player/';
 const FRESH_MS = 10 * 60 * 1000;
+const FORMAT = 2;
 
 export class ImportError extends Error {
   constructor(kind, message) { super(message); this.kind = kind; }
 }
 
-const PGN_HINT = 'You can still download your games from Chess.com as PGN and upload the file below.';
+const PGN_HINT = 'You can still download your games from Chess.com as PGN and upload the file in Settings.';
 
 async function getJson(url, fetchFn) {
   let res;
@@ -37,7 +38,7 @@ function toRecords(json, user) {
       const rec = gameRecord(splitPgn(g.pgn)[0], user);
       if (!rec) continue;
       playMoves(rec.moves.split(' '));
-      out.push({ ...rec, end: g.end_time });
+      out.push({ ...rec, class: g.time_class ?? rec.class, end: g.end_time, url: g.url });
     } catch { /* skip a game we cannot read */ }
   }
   return out;
@@ -59,7 +60,7 @@ function cutoffFor(now) {
 export async function importGames(username, { cache = null, save = () => {}, progress = () => {}, fetchFn = (...a) => fetch(...a), now = new Date() } = {}) {
   const user = username.trim().toLowerCase();
   if (!/^[\w-]{1,50}$/.test(user)) throw new ImportError('unknown', 'Enter a Chess.com username: letters, numbers, - and _ only.');
-  if (cache?.user !== user) cache = { user, months: {} };
+  if (cache?.user !== user || !cache.months) cache = { ...cache, user, months: {} };
 
   const cutoff = cutoffFor(now);
 
@@ -68,13 +69,13 @@ export async function importGames(username, { cache = null, save = () => {}, pro
   const months = archives.map(u => /(\d{4}\/\d\d)$/.exec(u)?.[1]).filter(m => m && m >= ym(cutoff) && m <= ym(now));
 
   for (const [i, month] of months.entries()) {
-    const have = cache.months[month];
+    const have = cache.months[month]?.v === FORMAT ? cache.months[month] : null; // older caches lack full moves
     const [y, m] = month.split('/').map(Number);
     const finished = have && have.at > Date.UTC(y, m, 2); // fetched a day after the month ended, so it cannot change
     if (finished || (have && now - have.at < FRESH_MS)) continue;
     progress(`Fetching month ${i + 1} of ${months.length}`);
     const json = await getJson(`${API}${user}/games/${month}`, fetchFn);
-    cache.months[month] = { at: now.getTime(), games: toRecords(json, user) };
+    cache.months[month] = { v: FORMAT, at: now.getTime(), games: toRecords(json, user) };
     save(cache);
   }
   for (const month of Object.keys(cache.months)) if (!months.includes(month)) delete cache.months[month];

@@ -12,15 +12,17 @@ export function addDays(day, n) {
 
 export const INTERVALS = [1, 3, 7, 14, 30, 60, 120];
 
-// A card is { box, due }. Box 0 is learned but never drilled.
-export const newCard = today => ({ box: 0, due: today });
+// A card is { box, due } plus { seen, missed, added } on cards touched since those were introduced.
+// Box 0 is learned but never drilled.
+export const newCard = today => ({ box: 0, due: today, added: today });
 
 export function review(card, clean, today) {
-  if (!clean) return { box: 1, due: addDays(today, INTERVALS[0]) };
+  const next = { ...card, seen: (card?.seen ?? 0) + 1, missed: (card?.missed ?? 0) + (clean ? 0 : 1) };
+  if (!clean) return { ...next, box: 1, due: addDays(today, INTERVALS[0]) };
   // Extra practice before the due date must not push a line further away.
-  if (card && card.box > 0 && card.due > today) return card;
+  if (card && card.box > 0 && card.due > today) return next;
   const box = Math.min((card?.box ?? 0) + 1, INTERVALS.length);
-  return { box, due: addDays(today, INTERVALS[box - 1]) };
+  return { ...next, box, due: addDays(today, INTERVALS[box - 1]) };
 }
 
 export const dueKeys = (cards, today) =>
@@ -34,7 +36,15 @@ export const liveStreak = (streak, today) => (streak.last >= addDays(today, -1) 
 
 /* ---------- saved progress ---------- */
 
-export const emptyProgress = () => ({ version: 1, cards: {}, streak: { last: '', count: 0 }, custom: [], excluded: [] });
+// `version` stays 1: every later field is optional, so older saves and backups keep loading.
+export const emptyProgress = () => ({
+  version: 1, cards: {}, streak: { last: '', count: 0 }, custom: [], excluded: [],
+  settings: { user: '', sound: false, slav: false, paused: false },
+  puzzles: {}, // reviews of my own mistakes, by mistake id
+  warm: { rating: 800, seen: [] },
+  session: null, // { day, spent: { lines, blunders, warmup } } in milliseconds
+  history: [], // [end time, rapid rating], kept after games leave the 3 month window
+});
 
 // Card keys are "lineId:side:start", where start is the half-move the drill begins at.
 export const cardKey = (lineId, side, start = 0) => `${lineId}:${side}:${start}`;
@@ -45,14 +55,25 @@ export function parseKey(key) {
 
 const isDay = s => typeof s === 'string' && /^\d{4}-\d\d-\d\d$/.test(s);
 
-// Imported files are untrusted: rebuild a clean object or throw.
+const isCount = n => Number.isInteger(n) && n >= 0;
+
+function readCard(c, bad) {
+  if (!isDay(c?.due) || !isCount(c.box) || c.box > INTERVALS.length) bad();
+  const card = { box: c.box, due: c.due };
+  for (const k of ['seen', 'missed']) if (isCount(c[k])) card[k] = c[k];
+  if (isDay(c.added)) card.added = c.added;
+  return card;
+}
+
+// Saved and imported data is untrusted: rebuild a clean object or throw.
 export function readProgress(data) {
   const bad = () => { throw new Error('This is not a Linewright backup file.'); };
   if (!data || data.version !== 1 || typeof data.cards !== 'object' || !data.cards || !Array.isArray(data.custom)) bad();
   const out = emptyProgress();
+  // Cards for lines that no longer exist are kept, so nothing is lost if a line comes back.
   for (const [key, c] of Object.entries(data.cards)) {
-    if (!/^[\w-]+:[wb]:\d+$/.test(key) || !isDay(c?.due) || !Number.isInteger(c.box) || c.box < 0 || c.box > INTERVALS.length) bad();
-    out.cards[key] = { box: c.box, due: c.due };
+    if (!/^[\w-]+:[wb]:\d+$/.test(key)) bad();
+    out.cards[key] = readCard(c, bad);
   }
   if (isDay(data.streak?.last) && Number.isInteger(data.streak.count)) out.streak = { last: data.streak.last, count: data.streak.count };
   for (const l of data.custom) {
@@ -63,8 +84,23 @@ export function readProgress(data) {
     } catch { bad(); }
   }
   if (Array.isArray(data.excluded)) out.excluded = data.excluded.filter(x => typeof x === 'string');
+  if (/^[\w-]{1,50}$/.test(data.settings?.user ?? '')) out.settings.user = data.settings.user;
+  for (const k of ['sound', 'slav', 'paused']) out.settings[k] = data.settings?.[k] === true;
+  for (const [id, c] of Object.entries(data.puzzles ?? {})) {
+    if (!/^[\w-]+$/.test(id)) bad();
+    out.puzzles[id] = readCard(c, bad);
+  }
+  if (Number.isFinite(data.warm?.rating)) out.warm.rating = clampRating(data.warm.rating);
+  if (Array.isArray(data.warm?.seen)) out.warm.seen = data.warm.seen.filter(x => /^\w+$/.test(x));
+  const spent = data.session?.spent;
+  if (isDay(data.session?.day) && ['lines', 'blunders', 'warmup'].every(k => Number.isFinite(spent?.[k]))) {
+    out.session = { day: data.session.day, spent: { lines: spent.lines, blunders: spent.blunders, warmup: spent.warmup } };
+  }
+  if (Array.isArray(data.history)) out.history = data.history.filter(h => Array.isArray(h) && h.length === 2 && h.every(Number.isFinite));
   return out;
 }
+
+export const clampRating = r => Math.min(1600, Math.max(600, r));
 
 /* ---------- PGN ---------- */
 
@@ -197,6 +233,8 @@ export function buildBook(lines) {
   return book;
 }
 
+const KEEP_PLIES = 40; // longer than any line; only rapid games keep every move, for the engine
+
 // Many games share their first moves, so remember positions by move prefix.
 const seen = new Map();
 function step(prefix, fen, san) {
@@ -218,7 +256,7 @@ function step(prefix, fen, san) {
 export function findDeviation(game, book) {
   let at = { id: '', fen: START };
   let opponent = null;
-  for (const [ply, raw] of game.moves.split(' ').filter(Boolean).entries()) {
+  for (const [ply, raw] of game.moves.split(' ').filter(Boolean).slice(0, KEEP_PLIES).entries()) {
     const known = book.get(posKey(at.fen));
     if (known && !known.length) return { by: 'nobody' };
     const next = step(at.id, at.fen, raw);
@@ -233,7 +271,6 @@ export function findDeviation(game, book) {
   return opponent ?? { by: 'nobody' };
 }
 
-const KEEP_PLIES = 40; // longer than any starter line; keeps the cache small
 
 export function openingName(headers) {
   const slug = headers.ECOUrl?.split('/openings/')[1];
@@ -243,16 +280,28 @@ export function openingName(headers) {
   return family.trim().replace(/\b(Queen|King|Bishop|Bird|Petrov|Alekhine|Owen)s\b/g, "$1's").replace('Caro Kann', 'Caro-Kann') || headers.ECO || 'Unknown opening';
 }
 
+// Chess.com's own rule: base time plus 40 increments, with rapid starting at 10 minutes.
+export function timeClass(control = '') {
+  if (control.includes('/')) return 'daily';
+  const [base, inc = 0] = control.split('+').map(Number);
+  if (!(base > 0)) return 'unknown';
+  const total = base + 40 * inc;
+  return total < 180 ? 'bullet' : total < 600 ? 'blitz' : 'rapid';
+}
+
 // One PGN game -> the small record we cache, or null if it is not this user's standard game.
 export function gameRecord({ headers, movetext }, user) {
   const me = user.toLowerCase();
   const side = headers.White?.toLowerCase() === me ? 'w' : headers.Black?.toLowerCase() === me ? 'b' : null;
   const result = { '1-0': 'w', '0-1': 'b', '1/2-1/2': 'draw' }[headers.Result];
   if (!side || !result || headers.FEN || (headers.Variant && headers.Variant !== 'Standard')) return null;
-  const moves = movetextLines(movetext)[0]?.slice(0, KEEP_PLIES).map(m => m.san) ?? [];
+  const kind = timeClass(headers.TimeControl);
+  const moves = movetextLines(movetext)[0]?.slice(0, kind === 'rapid' ? 400 : KEEP_PLIES).map(m => m.san) ?? [];
   if (!moves.length) return null;
   return {
-    side, moves: moves.join(' '),
+    side, moves: moves.join(' '), class: kind,
+    rating: Number(side === 'w' ? headers.WhiteElo : headers.BlackElo) || 0,
+    end: Date.parse(`${(headers.EndDate ?? headers.UTCDate ?? headers.Date ?? '').replaceAll('.', '-')}T${headers.EndTime?.slice(0, 8) ?? headers.UTCTime ?? '00:00:00'}Z`) / 1000 || 0,
     result: result === 'draw' ? 'draw' : result === side ? 'win' : 'loss',
     opening: openingName(headers),
     opponent: side === 'w' ? headers.Black ?? '?' : headers.White,

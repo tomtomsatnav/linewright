@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import * as c from '../js/core.js';
 import { OPENINGS } from '../js/openings.js';
 import { samplePgn } from './sample.js';
@@ -25,12 +26,12 @@ test('clean reviews climb the intervals and stop at the longest', () => {
 });
 
 test('a mistake resets the line to tomorrow', () => {
-  assert.deepEqual(c.review({ box: 5, due: T }, false, T), { box: 1, due: '2026-12-27' });
+  assert.deepEqual(c.review({ box: 5, due: T, seen: 4, missed: 1 }, false, T), { box: 1, due: '2026-12-27', seen: 5, missed: 2 });
 });
 
 test('early clean practice leaves the schedule alone, early mistakes do not', () => {
   const card = { box: 3, due: '2027-01-02' };
-  assert.equal(c.review(card, true, T), card);
+  assert.deepEqual(c.review(card, true, T), { ...card, seen: 1, missed: 0 });
   assert.equal(c.review(card, false, T).due, '2026-12-27');
 });
 
@@ -109,25 +110,47 @@ test('opening names group variations by family', () => {
   assert.equal(c.openingName({ ECO: 'B12' }), 'B12');
 });
 
-const find = (moves, side, opening) => c.findDeviation({ moves, side }, c.buildBook(OPENINGS.find(o => o.id === opening).lines));
+const find = (moves, side) => c.findDeviation({ moves, side }, c.buildBook(OPENINGS.flatMap(o => o.lines).filter(l => l.side === side)));
 
 test('deviation: you, opponent, nobody, and transpositions', () => {
-  const you = find('e4 e5 Nf3 Nc6 Bb5 a6', 'w', 'italian');
-  assert.deepEqual([you.by, you.ply, you.played, you.expected, you.linePly], ['you', 4, 'Bb5', ['Bc4'], 4]);
-  assert.deepEqual(find('e4 e5 Nf3 d6 d4', 'w', 'italian'), { by: 'opponent', ply: 3, played: 'd6' });
-  assert.equal(find('e4 e5 Nf3 Nc6 Bc4', 'w', 'italian').by, 'nobody');
-  // 1.Nf3 is not in the book, but the game transposes back and Black then goes wrong on move 4.
-  const back = find('Nf3 Nf6 c4 g6 Nc3 Bg7 e4 d6 d4 c6', 'b', 'kings-indian');
-  assert.deepEqual([back.by, back.played, back.expected], ['you', 'c6', ['O-O']]);
+  const you = find('d4 d5 Bf4 Nf6 Nf3 e6', 'w');
+  assert.deepEqual([you.by, you.ply, you.played, you.expected, you.linePly], ['you', 4, 'Nf3', ['e3'], 4]);
+  assert.deepEqual(find('d4 b5 Bf4', 'w'), { by: 'opponent', ply: 1, played: 'b5' });
+  assert.equal(find('d4 d5 Bf4', 'w').by, 'nobody');
+  // 1.c4 c6 2.d4 is not a line, but it becomes the Slav and Black then goes wrong on move 4.
+  const back = find('c4 c6 d4 d5 Nf3 Nf6 Nc3 e6', 'b');
+  assert.deepEqual([back.by, back.played, back.expected], ['you', 'e6', ['dxc4']]);
+});
+
+test('time classes follow Chess.com', () => {
+  assert.deepEqual(['60', '180', '300+5', '600', '900+10', '1/86400', ''].map(c.timeClass), ['bullet', 'blitz', 'blitz', 'rapid', 'rapid', 'daily', 'unknown']);
+});
+
+test('a save from the first version loads with nothing lost', async () => {
+  const v1 = JSON.parse(await readFile(new URL('./saved-v1.json', import.meta.url)));
+  const now = c.readProgress(v1);
+  for (const k of ['cards', 'streak', 'custom', 'excluded']) assert.deepEqual(now[k], v1[k], k); // even cards for removed openings
+  assert.deepEqual(now.warm, { rating: 800, seen: [] });
+  assert.deepEqual(c.readProgress(JSON.parse(JSON.stringify(now))), now);
+  // Every review of a line that still exists still points at a real position.
+  const lines = new Map(OPENINGS.flatMap(o => o.lines).map(l => [l.id, l]));
+  for (const key of Object.keys(v1.cards)) {
+    const { lineId, start } = c.parseKey(key);
+    if (/^(london|caro)-/.test(lineId)) assert.ok(start < lines.get(lineId).moves.length, key);
+  }
 });
 
 test('backup round-trips and rejects damaged or hostile files', () => {
   const p = c.emptyProgress();
-  p.cards['italian-quiet:w:0'] = { box: 2, due: T };
+  p.settings = { user: 'me', sound: true, slav: true, paused: false };
+  p.puzzles['42-4'] = { box: 1, due: T, seen: 1, missed: 1 };
+  p.session = { day: T, spent: { lines: 1, blunders: 2, warmup: 3 } };
+  p.history = [[100, 500]];
+  p.cards['london-main:w:0'] = { box: 2, due: T };
   p.streak = { last: T, count: 4 };
   p.custom = c.linesFromPgn('1. e4 {Go} e5', 'x', 'w', id);
   p.excluded = ['london'];
   assert.deepEqual(c.readProgress(JSON.parse(JSON.stringify(p))), p);
-  for (const bad of [null, {}, { ...p, version: 2 }, { ...p, cards: { '"><img>': { box: 1, due: T } } }, { ...p, cards: { 'a:w:0': { box: 99, due: T } } },
+  for (const bad of [null, {}, { ...p, version: 2 }, { ...p, puzzles: { '<b>': { box: 1, due: T } } }, { ...p, cards: { '"><img>': { box: 1, due: T } } }, { ...p, cards: { 'a:w:0': { box: 99, due: T } } },
     { ...p, custom: [{ ...p.custom[0], moves: [{ san: 'Ke2' }] }] }]) assert.throws(() => c.readProgress(bad), /not a Linewright backup/);
 });

@@ -25,15 +25,16 @@ test('imports the last 3 months one request at a time', async () => {
   const games = await importGames(' SamplePlayer ', { fetchFn: api.fetchFn, now: NOW });
   assert.deepEqual(api.calls, ['archives', '2026/09', '2026/11', '2026/12']);
   assert.equal(api.most, 1);
-  assert.equal(games.length, 4); // no 2025, no early September, no chess960
-  assert.deepEqual(winRates(games).map(r => [r.side, r.opening, r.games, r.rate]), [['b', 'Caro-Kann Defense', 2, 50], ['w', 'Ruy Lopez Opening', 2, 50]]);
+  assert.equal(games.length, 5); // no 2025, no early September, no chess960
+  assert.deepEqual(winRates(games).map(r => [r.side, r.opening, r.games, r.rate]), [['b', 'Caro-Kann Defense', 2, 50], ['w', 'Ruy Lopez Opening', 2, 50], ['w', "King's Pawn Opening", 1, 0]]);
 });
 
 test('sample games give the expected departures and drills', async () => {
   const games = await importGames('sampleplayer', { fetchFn: fakeApi().fetchFn, now: NOW });
   const { checked, slips } = analyse(games, OPENINGS.flatMap(o => o.lines));
-  assert.deepEqual(slips.map(s => [s.key, s.count, [...s.played]]), [['italian-quiet:w:4', 2, ['Bb5']], ['caro-classical:b:5', 1, ['Nf6']]]);
-  assert.equal(checked.filter(x => x.dev.by === 'opponent').length, 1);
+  assert.deepEqual(slips.map(s => [s.key, s.count, [...s.played]]), [['london-main:w:0', 3, ['e4']], ['caro-classical:b:5', 1, ['Nf6']]]);
+  assert.equal(checked.filter(x => x.dev.by === 'nobody').length, 1);
+  assert.deepEqual([...new Set(games.map(g => [g.class, g.rating].join()))].sort(), ['rapid,510', 'rapid,520']);
 });
 
 test('cache: finished months are never refetched, the current month after 10 minutes', async () => {
@@ -41,7 +42,7 @@ test('cache: finished months are never refetched, the current month after 10 min
   const save = x => { cache = JSON.parse(JSON.stringify(x)); };
   await importGames('sampleplayer', { fetchFn: fakeApi().fetchFn, now: NOW, save });
   const soon = fakeApi();
-  assert.equal((await importGames('sampleplayer', { fetchFn: soon.fetchFn, now: new Date(+NOW + 60e3), cache, save })).length, 4);
+  assert.equal((await importGames('sampleplayer', { fetchFn: soon.fetchFn, now: new Date(+NOW + 60e3), cache, save })).length, 5);
   assert.deepEqual(soon.calls, ['archives']);
   const later = fakeApi();
   await importGames('sampleplayer', { fetchFn: later.fetchFn, now: new Date(+NOW + 3600e3), cache, save });
@@ -75,4 +76,13 @@ test('the 3 month cutoff survives short months', async () => {
   const api = fakeApi();
   await importGames('sampleplayer', { fetchFn: api.fetchFn, now: new Date('2026-12-31T12:00:00Z') });
   assert.ok(api.calls.includes('2026/09'));
+});
+
+test('a cache from the first version is refetched once, and uploaded games are kept', async () => {
+  const old = { user: 'sampleplayer', pgn: [{ url: 'mine' }], months: { '2026/11': { at: Date.UTC(2026, 11, 20), games: [] } } };
+  let cache;
+  const api = fakeApi();
+  await importGames('sampleplayer', { fetchFn: api.fetchFn, now: NOW, cache: old, save: c => { cache = c; } });
+  assert.ok(api.calls.includes('2026/11'));
+  assert.deepEqual(cache.pgn, old.pgn);
 });
