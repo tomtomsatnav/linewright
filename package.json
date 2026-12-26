@@ -1,0 +1,13 @@
+{
+  "name": "linewright",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "python3 -m http.server 8123",
+    "test": "node --test test/*.test.js && playwright test",
+    "test:live": "node test/live.js"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1"
+  }
+}
