@@ -4,7 +4,9 @@
   "type": "module",
   "scripts": {
     "start": "python3 -m http.server 8123",
-    "test": "node --test test/*.test.js && playwright test",
+    "test": "npm run test:unit && npm run test:browser",
+    "test:unit": "node --test test/*.test.js",
+    "test:browser": "playwright test",
     "test:live": "node test/live.js"
   },
   "devDependencies": {

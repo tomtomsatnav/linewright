@@ -2,6 +2,8 @@ import { Chess } from '../vendor/chess.js';
 import { OPENINGS } from './openings.js';
 import { createBoard } from './board.js';
 import * as core from './core.js';
+import * as plan from './session.js';
+import { Engine, analyseGame, toAnalyse, gameId, readAnalysis, hungAverage, weekSummary, TYPES } from './analyse.js';
 import { importGames, cachedGames } from './chesscom.js';
 
 const { cardKey, moveNo } = core;
@@ -11,11 +13,13 @@ const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const today = () => core.dayOf();
 const colour = s => (s === 'w' ? 'White' : 'Black');
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const niceDay = day => new Date(day + 'T12:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+const niceTime = end => niceDay(core.dayOf(new Date(end * 1000)));
 
 /* ---------- storage ---------- */
 
-const PROGRESS = 'linewright.progress', GAMES = 'linewright.games';
-let progress, games;
+const PROGRESS = 'linewright.progress', GAMES = 'linewright.games', ANALYSIS = 'linewright.analysis';
+let progress, games, analysis;
 
 function say(text) {
   notice.textContent = text;
@@ -25,143 +29,457 @@ function store(key, value) {
   try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    say(key === GAMES
-      ? 'Your games are loaded but too large to keep in this browser, so they will need importing again next time.'
-      : 'Progress could not be saved because browser storage is full or switched off. Export a backup from the Backup tab.');
+    say(key === PROGRESS
+      ? 'Progress could not be saved because browser storage is full or switched off. Export a backup from Settings.'
+      : 'Your games are loaded but too large to keep in this browser, so they will be fetched again next time.');
   }
 }
 const save = () => store(PROGRESS, progress);
+const parse = key => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
 
 function load() {
   progress = core.emptyProgress();
-  games = null;
-  let raw;
+  const raw = localStorage.getItem(PROGRESS);
   try {
-    raw = localStorage.getItem(PROGRESS);
     if (raw) progress = core.readProgress(JSON.parse(raw));
+    // One untouched copy of the save from before this version, in case anything needs recovering.
+    if (raw && !raw.includes('"settings"') && !localStorage.getItem(PROGRESS + '.v1')) localStorage.setItem(PROGRESS + '.v1', raw);
   } catch {
-    if (raw) localStorage.setItem(PROGRESS + '.unreadable', raw); // keep the original rather than overwrite it
-    say('Saved progress could not be read, so this is a fresh start.');
+    localStorage.setItem(PROGRESS + '.unreadable', raw); // keep the original rather than overwrite it
+    say('Saved progress could not be read, so this is a fresh start. The old copy is kept in this browser.');
   }
-  try { games = JSON.parse(localStorage.getItem(GAMES)); } catch { /* a damaged cache is just re-imported */ }
+  games = parse(GAMES);
+  analysis = readAnalysis(parse(ANALYSIS));
+  progress.settings.user ||= games?.months ? games.user : '';
 }
 
 /* ---------- lookups ---------- */
 
 const allLines = () => [...OPENINGS.flatMap(o => o.lines), ...progress.custom];
 const findLine = id => allLines().find(l => l.id === id);
-const repertoire = () => [...OPENINGS.filter(o => !progress.excluded.includes(o.id)).flatMap(o => o.lines), ...progress.custom];
-const due = () => core.dueKeys(progress.cards, today()).filter(k => findLine(core.parseKey(k).lineId));
-const niceDay = day => new Date(day + 'T12:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-
-function keyLabel(key) {
-  const { lineId, side, start } = core.parseKey(key);
-  const line = findLine(lineId);
-  return { title: line.name, detail: start ? `${line.opening}, from move ${(start >> 1) + 1} as ${colour(side)}` : `${line.opening}, as ${colour(side)}` };
+function validKey(key) {
+  const { lineId, start } = core.parseKey(key);
+  return start < (findLine(lineId)?.moves.length ?? 0);
 }
+const due = () => core.dueKeys(progress.cards, today()).filter(validKey);
+const newLine = () => plan.nextNewLine(progress, OPENINGS, today());
+const mistakes = () => plan.dueMistakes(analysis, progress.puzzles, today());
+const locked = line => line.id.startsWith('slav-') && !plan.slavOpen(progress);
+const loadedGames = () => {
+  const list = [...(games?.months ? cachedGames(games) : []), ...(games?.pgn ?? [])];
+  return [...new Map(list.map(g => [gameId(g), g])).values()].sort((a, b) => b.end - a.end);
+};
+// Comparing every game with every line is slow, and pages redraw often while the engine runs.
+const compared = new Map();
+function compare(list) {
+  const key = [list.length, list[0]?.url, list[0]?.end, progress.custom.map(l => l.id)].join();
+  if (!compared.has(key)) compared.set(key, core.analyse(list, allLines()));
+  return compared.get(key);
+}
+const slipsIn = list => compare(list).slips.filter(s => !locked(findLine(s.lineId)));
+
+/* ---------- sound and vibration ---------- */
+
+let audio;
+function feedback(kind) {
+  navigator.vibrate?.({ move: 8, right: 15, wrong: [30, 40, 30] }[kind]);
+  if (!progress.settings.sound) return;
+  audio ??= new AudioContext();
+  audio.resume();
+  const [type, from, to, length] = { move: ['triangle', 320, 180, 0.06], right: ['sine', 520, 780, 0.14], wrong: ['triangle', 200, 120, 0.2] }[kind];
+  const osc = audio.createOscillator(), gain = audio.createGain(), t = audio.currentTime;
+  osc.type = type;
+  osc.frequency.setValueAtTime(from, t);
+  osc.frequency.exponentialRampToValueAtTime(to, t + length);
+  gain.gain.setValueAtTime(0.15, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + length);
+  osc.connect(gain).connect(audio.destination);
+  osc.start(t);
+  osc.stop(t + length);
+}
+
+/* ---------- Chess.com sync ---------- */
+
+const HOUR = 3600e3;
+const sync = { busy: false, text: '', error: '' };
+
+async function syncGames() {
+  const { user } = progress.settings;
+  if (!user || sync.busy) return;
+  Object.assign(sync, { busy: true, error: '', text: 'Looking up your games' });
+  refresh();
+  try {
+    games = { ...games, tried: Date.now() }; // failed tries count too, so opening the app never hammers the API
+    store(GAMES, games);
+    await importGames(user, {
+      cache: games,
+      save: c => { games = c; store(GAMES, c); },
+      progress: text => { sync.text = text; refresh(); },
+    });
+    games.synced = Date.now();
+    store(GAMES, games);
+  } catch (err) {
+    if (!err.kind) console.error(err);
+    sync.error = err.kind ? err.message : 'Syncing failed. Try again later.';
+  }
+  sync.busy = false;
+  keepRatings();
+  refresh();
+  checkGames();
+}
+function keepRatings() {
+  const known = new Map(progress.history);
+  for (const g of loadedGames()) if (g.class === 'rapid' && g.rating && g.end) known.set(g.end, g.rating);
+  if (known.size === progress.history.length) return;
+  progress.history = [...known].sort((a, b) => a[0] - b[0]);
+  save();
+}
+function syncLine() {
+  if (!progress.settings.user) return '<a href="#/settings">Add your Chess.com username</a> to check your own games.';
+  if (sync.busy) return `${esc(sync.text)}...`;
+  if (sync.error) return `<span class="error">${esc(sync.error)}</span>`;
+  if (!games?.synced) return 'Not synced yet.';
+  const min = Math.round((Date.now() - games.synced) / 60000);
+  return `Synced ${min < 1 ? 'just now' : min < 60 ? `${min} min ago` : `at ${new Date(games.synced).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`}.`;
+}
+
+/* ---------- checking games with the engine ---------- */
+
+const PAUSED = Symbol('paused');
+const check = { busy: false, done: 0, total: 0, part: 0, error: '' };
+let engine;
+
+function startEngine() {
+  const worker = new Worker('vendor/stockfish/stockfish-19-lite-single.js');
+  const e = new Engine(cmd => worker.postMessage(cmd));
+  worker.onmessage = m => e.receive(m.data);
+  worker.onerror = () => { engine = null; e.fail?.(new Error('engine')); };
+  return e;
+}
+async function checkGames() {
+  if (check.busy || progress.settings.paused) return;
+  const first = toAnalyse(loadedGames(), analysis);
+  if (!first.queue.length) return;
+  analysis.since = first.since;
+  Object.assign(check, { busy: true, done: 0, total: first.queue.length, part: 0, error: '' });
+  refresh();
+  try {
+    engine ??= startEngine();
+    for (let queue = first.queue; queue.length; queue = toAnalyse(loadedGames(), analysis).queue) {
+      const game = queue[0];
+      check.part = 0;
+      check.total = check.done + queue.length;
+      analysis.games[gameId(game)] = await analyseGame(game, engine, (n, of) => {
+        if (progress.settings.paused) throw PAUSED;
+        check.part = n / of;
+        paintCheck();
+      });
+      check.done++;
+      store(ANALYSIS, analysis);
+      refresh();
+    }
+  } catch (err) {
+    if (err !== PAUSED) {
+      console.error(err);
+      check.error = 'The engine stopped. Reload the app to carry on from here.';
+    }
+  }
+  check.busy = false;
+  refresh();
+}
+const checkHtml = () => {
+  const { queue } = toAnalyse(loadedGames(), analysis);
+  if (check.error) return `<p class="error">${check.error}</p>`;
+  if (!check.busy && !queue.length) return '';
+  return `<div class="check-row"><label>${progress.settings.paused ? `Paused with ${plural(queue.length, 'game')} left to check` : `<span>Checking game ${check.done + 1} of ${check.total}</span>`}
+    <progress max="1" value="${check.total ? (check.done + check.part) / check.total : 0}"></progress></label>
+    <button class="button" data-pause>${progress.settings.paused ? 'Resume' : 'Pause'}</button></div>`;
+};
+function paintCheck() {
+  const bar = main.querySelector('.check-row progress');
+  if (bar) bar.value = (check.done + check.part) / check.total;
+}
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-pause]')) {
+    progress.settings.paused = !progress.settings.paused;
+    save();
+    refresh();
+    main.querySelector('[data-pause]')?.focus();
+    checkGames();
+  }
+  if (e.target.closest('[data-sync]')) syncGames();
+});
 
 /* ---------- pages ---------- */
 
-function page(html) {
+let refreshPage = null; // set by pages that show live sync and engine state
+function refresh() {
+  if (!refreshPage) return;
+  const y = scrollY, open = [...main.querySelectorAll('details')].map(d => d.open);
+  refreshPage(true);
+  main.querySelectorAll('details').forEach((d, i) => { d.open = open[i] ?? d.open; });
+  scrollTo(0, y);
+}
+function page(html, live) {
   main.innerHTML = html;
-  main.querySelector('h1')?.focus();
+  if (live) return;
+  main.querySelector('h1')?.focus({ preventScroll: true });
   scrollTo(0, 0);
 }
-const h1 = text => `<h1 tabindex="-1">${esc(text)}</h1>`;
+const h1 = (text, cls = '') => `<h1 tabindex="-1" class="${cls}">${esc(text)}</h1>`;
+const row = ({ href, title, detail = '', end = '' }) =>
+  `<li><a href="${href}"><b>${title}</b>${detail ? `<span>${detail}</span>` : ''}${end ? `<em>${end}</em>` : ''}</a></li>`;
 
-function todayPage() {
-  const keys = due();
+const slipRow = s => row({
+  href: `#/drill/${s.key}`,
+  title: `Move ${(s.ply >> 1) + 1}: ${esc(s.expected.join(' or '))}`,
+  detail: `You played ${esc([...s.played].join(', '))}. ${esc(findLine(s.lineId).name)}, ${colour(s.side)}`,
+  end: plural(s.count, 'game'),
+});
+const playLink = cls => `<a class="button ${cls}" href="https://www.chess.com/play/online" target="_blank" rel="noopener">Play a 15+10 game</a>`;
+
+function homePage(live) {
+  refreshPage = homePage;
+  const session = plan.sessionFor(progress.session, today());
+  const done = plan.spentAll(session) >= plan.TOTAL;
+  const lines = due(), open = mistakes(), fresh = newLine();
+  const stop = plan.shouldStop(loadedGames(), today());
+  const left = Math.max(1, Math.round((plan.TOTAL - plan.spentAll(session)) / 60000));
+  const weak = plan.weakest(progress.cards, allLines());
+  const slips = slipsIn(loadedGames().slice(0, 30)).slice(0, 3);
   const streak = core.liveStreak(progress.streak, today());
-  const fresh = repertoire().find(l => !progress.cards[cardKey(l.id, l.side)]);
-  const nextDue = Object.values(progress.cards).map(c => c.due).sort()[0];
-  page(`
-    ${h1(keys.length ? `${plural(keys.length, 'line')} due today` : 'Nothing due today')}
-    <p class="lead">${streak ? `${streak} day streak.` : 'Finish a drill to start a streak.'}
-      ${!keys.length && nextDue ? `Your next review is ${niceDay(nextDue)}.` : ''}</p>
-    ${keys.length ? `<a class="button primary wide" href="#/drill/${keys[0]}">Start reviewing</a>
-      <ul class="rows">${keys.map(k => { const l = keyLabel(k); return `<li><a href="#/drill/${k}"><b>${esc(l.title)}</b><span>${esc(l.detail)}</span></a></li>`; }).join('')}</ul>` : ''}
-    ${fresh ? `<h2>Learn something new</h2>
-      <p>${esc(fresh.name)}, from the ${esc(fresh.opening)}.</p>
-      <a class="button ${keys.length ? '' : 'primary'} wide" href="#/learn/${fresh.id}:${fresh.side}">Learn this line</a>` : ''}`);
+  const facts = [lines.length ? `${plural(lines.length, 'line')} due` : fresh ? '1 new line' : 'No lines due', open.length ? plural(open.length, 'mistake') : '', `${left} min`].filter(Boolean).join(', ');
+  page(`${stop ? `<p class="stop"><b>Two rapid losses in a row today.</b> Stop playing for now and come back tomorrow.</p>` : ''}
+    ${done ? `<section class="done">${h1('All done today')}
+        <p>${streak > 1 ? `${streak} days in a row. ` : ''}${lines.length ? `${plural(lines.length, 'line')} still due, first in line tomorrow.` : 'No lines left to review.'}</p>
+        ${stop ? '' : playLink('primary wide')}<a class="button wide" href="#/warmup">More warm-up puzzles</a></section>`
+      : `${h1('Train', 'hidden')}<a class="button primary train-now" href="#/train"><b>Train now</b><span>${facts}</span></a>`}
+    <div class="columns"><section><h2>Weakest lines</h2>
+      ${weak.length ? `<ul class="rows">${weak.map(({ line, key, card }) => row({ href: `#/drill/${key}`, title: esc(line.name), detail: `${esc(line.opening)}, ${colour(line.side)}`, end: card.missed ? `missed ${card.missed} of ${card.seen}` : 'missed last time' })).join('')}</ul>`
+        : '<p class="empty">Nothing yet. Lines you slip up in will be listed here.</p>'}</section>
+    <section><h2>Where your games left your lines</h2>
+      ${slips.length ? `<ul class="rows">${slips.map(slipRow).join('')}</ul>`
+        : `<p class="empty">${loadedGames().length ? 'Your recent games stayed in your lines.' : syncLine()}</p>`}</section></div>
+    ${checkHtml()}`, live);
 }
 
-function openingsPage() {
-  const row = o => {
-    const learned = o.lines.filter(l => progress.cards[cardKey(l.id, l.side)]).length;
-    return `<li><a href="#/opening/${o.id}"><b>${esc(o.name)}</b><span>${esc(o.blurb)}</span><span>Play as ${colour(o.side)}. ${learned} of ${o.lines.length} lines learned.</span></a></li>`;
-  };
-  page(`${h1('Openings')}
-    <ul class="rows">${OPENINGS.map(row).join('')}
-      ${progress.custom.length ? `<li><a href="#/opening/mine"><b>My lines</b><span>${plural(progress.custom.length, 'line')} you added.</span></a></li>` : ''}</ul>
-    <a class="button wide" href="#/add">Add lines from PGN</a>`);
-}
-
-const sideChoice = {};
-function openingPage(id) {
-  const mine = id === 'mine';
-  const o = mine ? { id, name: 'My lines', blurb: 'Lines you added from PGN.', lines: progress.custom } : OPENINGS.find(x => x.id === id);
-  if (!o) return notFound();
-  const sideOf = l => sideChoice[id] ?? l.side;
+function linesPage() {
   const status = l => {
-    const card = progress.cards[cardKey(l.id, sideOf(l))];
-    return !card ? 'New' : card.due <= today() ? 'Due today' : `Next review ${niceDay(card.due)}`;
+    const card = progress.cards[cardKey(l.id, l.side)];
+    return !card ? 'new' : card.due <= today() ? 'due' : niceDay(card.due);
   };
-  page(`<a class="back" href="#/openings">Openings</a>${h1(o.name)}
-    <p class="lead">${esc(o.blurb)}</p>
-    ${mine ? '' : `<fieldset class="segment"><legend>Play as</legend>${['w', 'b'].map(s =>
-      `<label><input type="radio" name="side" value="${s}" ${sideOf(o) === s ? 'checked' : ''}><span>${colour(s)}</span></label>`).join('')}</fieldset>`}
-    <ul class="lines">${o.lines.map(l => `<li><div><b>${esc(l.name)}</b><span>${status(l)}${mine ? `, as ${colour(l.side)}` : ''}</span></div>
-      <a class="button" href="#/learn/${l.id}:${sideOf(l)}" aria-label="Learn ${esc(l.name)}">Learn</a>
-      <a class="button" href="#/drill/${cardKey(l.id, sideOf(l))}" aria-label="Drill ${esc(l.name)}">Drill</a>
-      ${mine ? `<button class="quiet" data-delete="${l.id}" aria-label="Delete ${esc(l.name)}">Delete</button>` : ''}</li>`).join('')}</ul>
-    ${mine ? '<a class="button wide" href="#/add">Add lines from PGN</a>' : `<label class="check"><input type="checkbox" id="in-rep" ${progress.excluded.includes(id) ? '' : 'checked'}>
-      <span>Part of my repertoire. Untick to ignore this opening when checking my games.</span></label>`}`);
-  for (const r of main.querySelectorAll('[name=side]')) r.onchange = () => {
-    sideChoice[id] = r.value;
-    openingPage(id);
-    main.querySelector('[name=side]:checked').focus();
-  };
+  const lineRow = l => row({ href: progress.cards[cardKey(l.id, l.side)] ? `#/drill/${cardKey(l.id, l.side)}` : `#/learn/${l.id}`, title: esc(l.name), end: status(l) });
+  const known = o => o.lines.filter(l => progress.cards[cardKey(l.id, l.side)]).length;
+  const n = plan.newLeft(progress, today());
+  page(`${h1('Lines')}<p class="lead">${n ? `${plural(n, 'new line')} left this week.` : 'No new lines left this week. Reviews carry on as normal.'}</p>
+    <div class="columns">${OPENINGS.map(o => `<section><h2>${esc(o.name)}</h2><p class="hint">${colour(o.side)}, ${known(o)} of ${o.lines.length} learned</p>
+      ${o.id === 'slav' && !plan.slavOpen(progress) ? `<p class="empty">Locked until you reach ${plan.SLAV_RATING} rapid.</p><button class="button" id="unlock">Unlock it now</button>`
+        : `<ul class="rows tight">${o.lines.map(lineRow).join('')}</ul>`}</section>`).join('')}
+    <section><h2>Added from PGN</h2>
+      ${progress.custom.length ? `<ul class="rows tight">${progress.custom.map(l => `<li class="split">${lineRow(l).slice(4, -5)}<button class="quiet" data-delete="${l.id}" aria-label="Delete ${esc(l.name)}">Delete</button></li>`).join('')}</ul>` : '<p class="empty">No lines of your own yet.</p>'}
+      <a class="button" href="#/add">Add lines</a></section></div>`);
+  const unlock = main.querySelector('#unlock');
+  if (unlock) unlock.onclick = () => { progress.settings.slav = true; save(); linesPage(); };
   for (const b of main.querySelectorAll('[data-delete]')) b.onclick = () => {
     const line = findLine(b.dataset.delete);
     if (!confirm(`Delete "${line.name}" and its review history?`)) return;
     progress.custom = progress.custom.filter(l => l !== line);
     for (const k of Object.keys(progress.cards)) if (core.parseKey(k).lineId === line.id) delete progress.cards[k];
     save();
-    openingPage(id);
-  };
-  const rep = main.querySelector('#in-rep');
-  if (rep) rep.onchange = () => {
-    progress.excluded = progress.excluded.filter(x => x !== id).concat(rep.checked ? [] : id);
-    save();
+    linesPage();
   };
 }
 
 function addPage() {
-  page(`<a class="back" href="#/openings">Openings</a>${h1('Add lines from PGN')}
-    <form id="add"><label>Name<input name="name" required maxlength="80" placeholder="Scotch, main line"></label>
+  page(`<a class="back" href="#/lines">Lines</a>${h1('Add lines from PGN')}
+    <form id="add"><label>Name<input name="name" required maxlength="80"></label>
       <fieldset class="segment"><legend>I play</legend><label><input type="radio" name="side" value="w" checked><span>White</span></label><label><input type="radio" name="side" value="b"><span>Black</span></label></fieldset>
-      <label>PGN<textarea name="pgn" rows="8" required spellcheck="false" autocapitalize="off" placeholder="1. e4 e5 2. Nf3 Nc6 3. d4 {Open the centre}"></textarea></label>
-      <p class="hint">Comments become the reason shown for a move. Each variation becomes its own line.</p>
-      <p class="error" role="alert"></p><button class="button primary wide">Add to my lines</button></form>`);
+      <label>PGN<textarea name="pgn" rows="8" required spellcheck="false" autocapitalize="off" placeholder="1. d4 d5 2. Bf4 {Outside the chain}"></textarea></label>
+      <p class="hint">Comments become the reason for a move. Each variation becomes its own line.</p>
+      <p class="error" role="alert"></p><button class="button primary wide">Add lines</button></form>`);
   const form = main.querySelector('form');
   form.onsubmit = e => {
     e.preventDefault();
     let n = 0;
     try {
-      const added = core.linesFromPgn(form.pgn.value, form.elements.name.value.trim(), form.side.value, () => `my-${Date.now().toString(36)}-${n++}`);
-      progress.custom.push(...added);
+      progress.custom.push(...core.linesFromPgn(form.pgn.value, form.elements.name.value.trim(), form.side.value, () => `my-${Date.now().toString(36)}-${n++}`));
       save();
-      location.hash = '#/opening/mine';
+      location.hash = '#/lines';
     } catch (err) {
       form.querySelector('.error').textContent = err.message;
     }
   };
 }
 
-/* ---------- training ---------- */
+function gamesPage(live) {
+  refreshPage = gamesPage;
+  const list = loadedGames();
+  const { checked } = compare(list), slips = slipsIn(list);
+  const rates = core.winRates(list);
+  const found = Object.values(analysis.games).sort((a, b) => b.end - a.end);
+  const flagged = found.filter(g => g.mistakes.length);
+  const table = side => {
+    const rows = rates.filter(r => r.side === side);
+    return rows.length ? `<table><caption>As ${colour(side)}</caption><thead><tr><th scope="col">Opening</th><th scope="col">Games</th><th scope="col">W / D / L</th><th scope="col">Won</th></tr></thead>
+      <tbody>${rows.map(r => `<tr><th scope="row">${esc(r.opening)}</th><td>${r.games}</td><td>${r.win} / ${r.draw} / ${r.loss}</td><td><b>${r.rate}%</b></td></tr>`).join('')}</tbody></table>` : '';
+  };
+  const outcome = d => d.by === 'you' ? `You left at ${moveNo(d.ply)}${d.played}, your line plays ${d.expected.join(' or ')}`
+    : d.by === 'opponent' ? `Opponent left at ${moveNo(d.ply)}${d.played}` : 'Stayed in your lines';
+  page(`<div class="title">${h1('Games')}<button class="button" data-sync ${sync.busy || !progress.settings.user ? 'disabled' : ''}>Sync now</button></div>
+    <p role="status" id="status">${list.length ? `${plural(list.length, 'game')} from the last 3 months. ` : games?.synced && !sync.busy ? 'No standard games in the last 3 months. ' : ''}${syncLine()}</p>
+    ${checkHtml()}
+    ${list.length ? `<div class="columns"><section><h2>Your mistakes</h2>
+      ${flagged.length ? flagged.slice(0, 20).map(g => `<h3><a href="${esc(g.url)}" target="_blank" rel="noopener">${niceTime(g.end)}, ${esc(g.opponent)}</a></h3>
+        <ul class="rows tight">${g.mistakes.map(m => row({ href: `#/mistake/${m.id}`, title: `${moveNo(m.ply)}${esc(m.played)}`, detail: TYPES[m.type], end: progress.puzzles[m.id] ? niceDay(progress.puzzles[m.id].due) : 'new' })).join('')}</ul>`).join('')
+        : `<p class="empty">${found.length ? 'No clear mistakes found so far.' : list.some(g => g.class === 'rapid') ? 'Rapid games are checked one at a time. Results appear here.' : 'No rapid games to check.'}</p>`}</section>
+    <section><h2>Where you left your lines</h2>
+      ${slips.length ? `<ul class="rows">${slips.slice(0, 8).map(slipRow).join('')}</ul>` : '<p class="empty">You never left first.</p>'}
+      <h2>Results by opening</h2>${table('w')}${table('b')}
+      <details><summary>Every game</summary><ul class="rows tight">${checked.slice(0, 100).map(({ game: g, dev }) => `<li><a href="${esc(g.url || '#/games')}" ${g.url ? 'target="_blank" rel="noopener"' : ''}><b>${esc(g.opponent)}</b><span>${esc(outcome(dev))}</span><em>${g.result}</em></a></li>`).join('')}</ul>
+      ${checked.length > 100 ? `<p class="hint">The newest 100 of ${checked.length}.</p>` : ''}</details></section></div>`
+      : `<p class="empty">${progress.settings.user ? 'No games here yet.' : ''}</p><a class="button" href="#/settings">Open settings</a>`}`, live);
+}
+
+/* ---------- progress ---------- */
+
+function progressPage(live) {
+  refreshPage = progressPage;
+  const now = hungAverage(analysis), before = hungAverage(analysis, 10);
+  const trend = now && before ? now.value - before.value : null;
+  page(`${h1('Progress')}
+    <section class="hero"><p>Pieces hung per rapid game</p>
+      ${now ? `<strong>${now.value.toFixed(1)}</strong><p>${now.games < 10 ? `Average of the ${now.games} checked so far.` : 'Average of the last 10 games.'}
+        ${trend === null ? '' : Math.abs(trend) < 0.05 ? 'The same as before that.' : `${trend < 0 ? 'Down' : 'Up'} from ${before.value.toFixed(1)} in the ${before.games} before.`}</p>`
+        : `<p class="empty">${progress.settings.user ? 'No rapid games checked yet.' : syncLine()}</p>`}</section>
+    ${now ? `<p class="week">${weekSummary(analysis)}</p>` : ''}
+    ${checkHtml()}
+    <section><h2>Rapid rating</h2><div id="chart"></div></section>
+    <dl class="facts"><div><dt>Streak</dt><dd>${plural(core.liveStreak(progress.streak, today()), 'day')}</dd></div>
+      <div><dt>Warm-up level</dt><dd>${progress.warm.rating}</dd></div>
+      <div><dt>Lines learned</dt><dd>${allLines().filter(l => progress.cards[cardKey(l.id, l.side)]).length} of ${allLines().length}</dd></div></dl>`, live);
+  drawRating(main.querySelector('#chart'));
+}
+
+function drawRating(box) {
+  const data = progress.history;
+  if (data.length < 2) { box.innerHTML = '<p class="empty">Play two rapid games to see a line here.</p>'; return; }
+  const W = box.clientWidth, H = 240, L = 4, R = 44, T = 14, B = 26;
+  const t0 = data[0][0], t1 = data.at(-1)[0];
+  const lo = Math.floor((Math.min(...data.map(d => d[1])) - 40) / 100) * 100, hi = Math.max(1450, ...data.map(d => d[1] + 40));
+  // One step per game: several games in an evening would otherwise pile up on one spot.
+  const spot = new Map(data.map((d, i) => [d[0], i])), x = t => L + (W - L - R) * spot.get(t) / (data.length - 1), y = r => T + (H - T - B) * (hi - r) / (hi - lo);
+  const last = data.at(-1), when = d => `${niceTime(d[0])}: ${d[1]}`;
+  box.innerHTML = `<p class="readout" aria-live="off">${when(last)}</p>
+    <svg width="${W}" height="${H}" role="img" aria-label="Rapid rating from ${data[0][1]} on ${niceTime(t0)} to ${last[1]} on ${niceTime(t1)}">
+      ${[1000, 1200, 1400].map(r => `<line class="goal" x1="${L}" x2="${W - R}" y1="${y(r)}" y2="${y(r)}"/><text x="${W - R + 6}" y="${y(r) + 4}">${r}</text>`).join('')}
+      <line class="axis" x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}"/>
+      <text x="${L}" y="${H - 8}">${niceTime(t0)}</text><text x="${W - R}" y="${H - 8}" text-anchor="end">${niceTime(t1)}</text>
+      <polyline points="${data.map(d => `${x(d[0]).toFixed(1)},${y(d[1]).toFixed(1)}`).join(' ')}"/>
+      <line class="cursor" y1="${T}" y2="${H - B}" visibility="hidden"/><circle r="5" cx="${x(last[0])}" cy="${y(last[1])}"/></svg>
+    <details><summary>As a table</summary><table><thead><tr><th scope="col">Date</th><th scope="col">Rating</th></tr></thead><tbody>${data.toReversed().slice(0, 50).map(d => `<tr><th scope="row">${niceTime(d[0])}</th><td>${d[1]}</td></tr>`).join('')}</tbody></table></details>`;
+  const svg = box.querySelector('svg'), dot = svg.querySelector('circle'), cursor = svg.querySelector('.cursor');
+  const show = (d, on) => {
+    box.querySelector('.readout').textContent = when(d);
+    dot.setAttribute('cx', x(d[0])); dot.setAttribute('cy', y(d[1]));
+    cursor.setAttribute('x1', x(d[0])); cursor.setAttribute('x2', x(d[0]));
+    cursor.setAttribute('visibility', on ? 'visible' : 'hidden');
+  };
+  svg.onpointermove = e => {
+    const px = e.clientX - svg.getBoundingClientRect().left;
+    show(data.reduce((a, b) => (Math.abs(x(b[0]) - px) < Math.abs(x(a[0]) - px) ? b : a)), true);
+  };
+  svg.onpointerleave = () => show(last, false);
+}
+
+/* ---------- settings ---------- */
+
+function settingsPage() {
+  const toggle = (id, label, on) => `<label class="check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span>${label}</span></label>`;
+  page(`${h1('Settings')}
+    <div class="columns"><section><h2>Chess.com</h2><form id="user"><label>Username<input name="user" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="50" value="${esc(progress.settings.user)}"></label>
+      <button class="button primary">Save and sync</button></form>
+      <p class="hint">New games are fetched when you open the app, at most once an hour.</p>
+      <label class="button file">Upload games as PGN<input type="file" id="pgn" accept=".pgn,.txt,application/x-chess-pgn,text/plain"></label>
+      <p id="status" role="status"></p></section>
+    <section><h2>Training</h2>
+      ${toggle('sound', 'Sound', progress.settings.sound)}
+      ${toggle('slav', `Learn the Slav before ${plan.SLAV_RATING} rapid`, progress.settings.slav)}
+      ${toggle('auto', 'Check new rapid games for mistakes', !progress.settings.paused)}
+      <h2>Backup</h2><p class="hint">Progress lives only in this browser.</p>
+      <div class="pair"><button class="button" id="export">Export progress</button>
+      <label class="button file">Import progress<input type="file" id="import" accept=".json,application/json"></label></div>
+      <p id="backup" role="status"></p></section></div>`);
+  const tell = (id, text, bad = false) => { const p = main.querySelector(id); if (p) { p.textContent = text; p.className = bad ? 'error' : ''; } };
+  const form = main.querySelector('#user');
+  form.onsubmit = e => {
+    e.preventDefault();
+    const user = form.user.value.trim();
+    if (user && !/^[\w-]{1,50}$/.test(user)) return tell('#status', 'Usernames use only letters, numbers, - and _.', true);
+    progress.settings.user = user;
+    save();
+    if (!user) return tell('#status', 'Username removed. Syncing is off.');
+    location.hash = '#/games';
+    syncGames();
+  };
+  for (const [id, set] of [['sound', v => { progress.settings.sound = v; if (v) feedback('right'); }], ['slav', v => { progress.settings.slav = v; }], ['auto', v => { progress.settings.paused = !v; checkGames(); }]]) {
+    main.querySelector(`#${id}`).onchange = e => { set(e.target.checked); save(); };
+  }
+  main.querySelector('#pgn').onchange = async e => {
+    const [file] = e.target.files;
+    e.target.value = '';
+    const user = form.user.value.trim();
+    if (!file) return;
+    if (!user) { tell('#status', 'Enter your username first, so I know which side you played.', true); return form.user.focus(); }
+    tell('#status', 'Reading file...');
+    try {
+      const { games: list, skipped } = core.gamesFromPgn(await file.text(), user);
+      if (!list.length) return tell('#status', `No standard games by "${user}" in that file. Check the username matches the one in the PGN.`, true);
+      games = { ...games, pgn: list };
+      store(GAMES, games);
+      keepRatings();
+      checkGames();
+      tell('#status', `${plural(list.length, 'game')} read from ${file.name}.${skipped ? ` ${skipped} skipped: other players, variants or unreadable.` : ''}`);
+    } catch {
+      tell('#status', 'That file could not be read as PGN.', true);
+    }
+  };
+  main.querySelector('#export').onclick = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify({ ...progress, analysis }, null, 2)], { type: 'application/json' }));
+    a.download = `linewright-${today()}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  };
+  main.querySelector('#import').onchange = async e => {
+    const [file] = e.target.files;
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      const next = core.readProgress(data);
+      if (!confirm('Replace the progress in this browser with the backup?')) return;
+      progress = next;
+      if (data.analysis) { analysis = readAnalysis(data.analysis); store(ANALYSIS, analysis); }
+      save();
+      settingsPage();
+      tell('#backup', `Restored ${plural(Object.keys(next.cards).length, 'review card')} and ${plural(next.custom.length, 'added line')}.`);
+    } catch {
+      tell('#backup', 'That is not a Linewright backup file. Nothing was changed.', true);
+    }
+  };
+}
+
+/* ---------- training screen ---------- */
 
 let timer;
 const later = (fn, ms) => { clearTimeout(timer); timer = setTimeout(fn, ms); };
+let active = null; // the session item in progress: { kind, since }
+
+function finishItem() {
+  if (!active) return;
+  progress.session = plan.spend(plan.sessionFor(progress.session, today()), active.kind, performance.now() - active.since);
+  active.since = performance.now();
+}
 
 function positions(line) {
   const chess = new Chess();
@@ -172,66 +490,86 @@ function positions(line) {
 }
 const reason = m => m.why || 'No note for this move.';
 
-function trainPage(line, side, mode, back) {
-  page(`<div class="train"><header><a class="back" href="${back}">Leave</a>${h1(line.name)}<p>${esc(line.opening)}, ${mode}</p></header>
-    <div id="board"></div>
-    <section class="panel"><div id="say" aria-live="polite"></div><div class="actions"></div></section></div>`);
+function trainScreen({ title, detail, back, study, onMove }) {
+  refreshPage = null;
+  page(`<div class="train"><header><a class="back" href="${active ? '#/' : back}">Leave</a><div>${h1(title)}<p>${esc(detail)}</p></div>${study ? `<a class="back" href="${study}">Study</a>` : ''}</header>
+    <progress class="steps" max="1" value="0" aria-label="Progress in this item"></progress>
+    <div id="board"></div><div id="say" aria-live="polite"></div><div class="actions"></div>
+    <p class="keys">Space: main button. H: show me. Left arrow: back. Esc: leave.</p></div>`);
   document.body.classList.add('training');
-  const talk = main.querySelector('#say'), actions = main.querySelector('.actions');
+  const talk = main.querySelector('#say'), actions = main.querySelector('.actions'), bar = main.querySelector('.steps');
   return {
-    tell(title, text = '', tone = '') { talk.innerHTML = `<h2 class="${tone}">${esc(title)}</h2><p>${esc(text)}</p>`; },
-    html(html) { talk.innerHTML = html; },
-    // Buttons are { label, go } where go is a link or a function.
-    buttons(...list) {
-      const hadFocus = actions.contains(document.activeElement) ? document.activeElement.textContent : null;
-      actions.replaceChildren(...list.filter(Boolean).map(({ label, go, primary }) => {
-        const b = document.createElement(typeof go === 'string' ? 'a' : 'button');
-        b.className = `button${primary ? ' primary' : ''}`;
-        b.textContent = label;
-        if (typeof go === 'string') b.href = go; else b.onclick = go;
-        return b;
-      }));
-      if (hadFocus) ([...actions.children].find(b => b.textContent === hadFocus) ?? actions.lastElementChild)?.focus();
+    board: createBoard(main.querySelector('#board'), onMove),
+    step(n, of) { bar.value = of ? n / of : 0; },
+    tell(head, text = '', tone = '') { talk.innerHTML = `<h2 class="${tone}">${esc(head)}</h2><p>${esc(text)}</p>`; talk.scrollTop = 0; },
+    html(html) { talk.innerHTML = html; talk.scrollTop = 0; },
+    // Two fixed slots, so nothing moves under the thumb. Each is { label, go, key } or nothing.
+    buttons(left, right) {
+      const slot = (b, primary) => {
+        if (!b) return document.createElement('span');
+        const n = document.createElement(typeof b.go === 'string' ? 'a' : 'button');
+        n.className = `button${primary ? ' primary' : ''}`;
+        n.textContent = b.label;
+        if (b.key) n.dataset.key = b.key;
+        if (typeof b.go === 'string') n.href = b.go; else n.onclick = b.go;
+        return n;
+      };
+      actions.replaceChildren(slot(left), slot(right, true));
     },
   };
 }
+const nextButton = other => (active ? { label: 'Next', go: trainPage } : other);
 
-const backTo = line => `#/opening/${line.id.startsWith('my-') ? 'mine' : OPENINGS.find(o => o.name === line.opening).id}`;
+document.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.target.closest('input, textarea, dialog')) return;
+  const press = sel => { const b = main.querySelector(sel); if (b) { e.preventDefault(); b.click(); } };
+  if (!document.body.classList.contains('training')) {
+    if (e.key === 't') press('.train-now');
+    return;
+  }
+  if (e.key === 'Escape') return press('.train .back');
+  if (e.key === 'h') return press('[data-key=hint]');
+  if (e.target.closest('.board, .actions')) return; // these use the arrows, Space and Enter themselves
+  if (e.key === ' ') press('.actions .primary');
+  if (e.key === 'ArrowLeft') press('[data-key=back]');
+  if (e.key === 'ArrowRight') press('.actions .primary');
+});
 
-function learnPage(arg) {
-  const [id, side] = arg.split(':');
+function learnPage(id) {
   const line = findLine(id);
-  if (!line || !/^[wb]$/.test(side)) return notFound();
-  const pos = positions(line);
-  const ui = trainPage(line, side, 'learn', backTo(line));
+  if (!line) return notFound();
+  const { side } = line, flip = side === 'b', pos = positions(line);
   let i = 0;
   const mine = () => (i % 2 ? 'b' : 'w') === side;
-  const next = () => { i++; show(); };
-  const board = createBoard(main.querySelector('#board'), m => {
+  const next = () => { feedback('move'); i++; show(); };
+  const ui = trainScreen({ title: line.name, detail: `${line.opening}, new line`, back: '#/lines', onMove(m) {
     if (m.san === line.moves[i].san) return next();
     show();
+    ui.board.wrong(m);
+    feedback('wrong');
     ui.tell(`This line plays ${line.moves[i].san}`, reason(line.moves[i]), 'wrong');
-  });
+  } });
   function show() {
-    const flip = side === 'b';
-    const back = i > 0 && { label: 'Back', go: () => { i--; show(); } };
+    const back = i > 0 && { label: 'Back', key: 'back', go: () => { i--; show(); } };
+    ui.step(i, line.moves.length);
     if (i === line.moves.length) {
       const key = cardKey(id, side);
-      if (!progress.cards[key]) { progress.cards[key] = core.newCard(today()); save(); }
-      board.set({ ...pos[i], flip });
-      ui.tell('Line learned', 'It is in your review queue. Now play it from memory.');
-      return ui.buttons(back, { label: 'Drill it now', go: `#/drill/${key}`, primary: true });
+      progress.cards[key] ??= core.newCard(today());
+      finishItem();
+      save();
+      ui.board.set({ ...pos[i], flip });
+      ui.tell('Your plan', line.plan ?? 'Line learned. Now play it from memory.');
+      return ui.buttons(back, { label: 'Drill it now', go: active ? () => drillPage(key) : `#/drill/${key}` });
     }
     const m = line.moves[i];
     if (mine()) {
-      const { last } = pos[i + 1];
-      board.set({ ...pos[i], flip, movable: side, hint: last, prefer: m.san });
-      ui.tell(`Play ${moveNo(i)} ${m.san}`, reason(m));
-      ui.buttons(back, { label: 'Play it for me', go: next });
+      ui.board.set({ ...pos[i], flip, movable: side, hint: pos[i + 1].last });
+      ui.tell(`Play ${m.san}`, reason(m));
+      ui.buttons(back, { label: 'Play it', go: next });
     } else {
-      board.set({ ...pos[i + 1], flip });
-      ui.tell(`${colour(side === 'w' ? 'b' : 'w')} plays ${moveNo(i)} ${m.san}`, reason(m));
-      ui.buttons(back, { label: 'Next', go: next, primary: true });
+      ui.board.set({ ...pos[i + 1], flip });
+      ui.tell(`${colour(flip ? 'w' : 'b')} plays ${m.san}`, reason(m));
+      ui.buttons(back, { label: 'Next', go: next });
     }
   }
   show();
@@ -241,201 +579,216 @@ function drillPage(key) {
   const { lineId, side, start } = core.parseKey(key);
   const line = findLine(lineId);
   if (!line || !/^[wb]$/.test(side) || !(start >= 0 && start < line.moves.length)) return notFound();
-  const pos = positions(line);
-  const ui = trainPage(line, side, 'drill', due().includes(key) ? '#/' : backTo(line));
+  const pos = positions(line), flip = side === 'b';
   const drill = new core.Drill(line, side, start);
-  const flip = side === 'b';
   const book = core.buildBook(allLines().filter(l => l.side === side));
   let note = null;
 
-  const board = createBoard(main.querySelector('#board'), m => {
-    const want = drill.move;
-    const other = book.get(core.posKey(pos[drill.ply].fen))?.some(x => x.san === m.san);
-    if (m.san !== want.san && other && !drill.revealed) {
+  const ui = trainScreen({ title: line.name, detail: `${line.opening}${start ? `, from move ${(start >> 1) + 1}` : ''}`, back: '#/', study: active || line.side !== side ? '' : `#/learn/${lineId}`, onMove(m) {
+    const want = drill.move, ply = drill.ply;
+    if (m.san !== want.san && !drill.revealed && book.get(core.posKey(pos[ply].fen))?.some(x => x.san === m.san)) {
       show();
-      return ui.tell('Also in your repertoire', `${m.san} belongs to another line. Find the move for ${line.name}.`);
+      return ui.tell('That is another of your lines', `${m.san} is fine there. Find the move for this one.`);
     }
-    const ply = drill.ply;
     if (!drill.attempt(m.san)) {
+      feedback('wrong');
       show();
+      ui.board.wrong(m);
       return ui.tell(`Not ${m.san}. Play ${want.san}`, reason(want), 'wrong');
     }
     note = want;
-    board.set({ ...pos[ply + 1], flip });
-    ui.tell(`${want.san} is right`, reason(want), 'right');
-    ui.buttons();
-    later(show, drill.mine || drill.done ? 700 : 0);
-  });
+    feedback('right');
+    ui.board.set({ ...pos[ply + 1], flip, right: m.to });
+    ui.tell(want.san, reason(want), 'right');
+    hint(true);
+    later(show, drill.mine || drill.done ? 900 : 0);
+  } });
+  const hint = off => ui.buttons({ label: 'Show me', key: 'hint', go: () => { if (!off && !drill.revealed) { drill.reveal(); show(); } } });
 
   function show() {
     if (drill.done) return finish();
+    ui.step(drill.repeating ? 1 : drill.ply - start, drill.repeating ? 1 : line.moves.length - start);
     if (!drill.mine) {
-      if (!note) { board.set({ ...pos[drill.ply], flip }); ui.tell('Watch the first move'); }
-      return later(() => { drill.advance(); show(); }, 500);
+      if (!note) { ui.board.set({ ...pos[drill.ply], flip }); ui.tell(`You are ${colour(side)}`); hint(true); }
+      return later(() => { drill.advance(); feedback('move'); show(); }, 500);
     }
     const want = drill.move;
-    board.set({ ...pos[drill.ply], flip, movable: side, prefer: want.san, hint: drill.revealed ? pos[drill.ply + 1].last : null });
-    if (drill.revealed) {
-      ui.tell(`Play ${want.san}`, reason(want), 'wrong');
-      return ui.buttons();
-    }
-    ui.tell(drill.repeating ? 'Try this one again' : `Move ${(drill.ply >> 1) + 1}, your turn`,
-      drill.repeating ? 'You missed it earlier. What does this line play?' : note ? `${note.san}: ${reason(note)}` : `You are ${colour(side)}.`);
-    ui.buttons({ label: 'Show me', go: () => { drill.reveal(); show(); } });
+    ui.board.set({ ...pos[drill.ply], flip, movable: side, hint: drill.revealed ? pos[drill.ply + 1].last : null });
+    hint();
+    if (drill.revealed) return ui.tell(`Play ${want.san}`, reason(want), 'wrong');
+    if (drill.repeating) return ui.tell('Try this one again', 'You missed it a moment ago.');
+    ui.tell(`Move ${(drill.ply >> 1) + 1}`, note ? `${note.san}: ${reason(note)}` : `You are ${colour(side)}.`);
   }
 
   function finish() {
-    const clean = !drill.missed.size;
-    const card = progress.cards[key] = core.review(progress.cards[key], clean, today());
-    progress.streak = core.bumpStreak(progress.streak, today());
+    const clean = !drill.missed.size, t = today();
+    const card = progress.cards[key] = core.review(progress.cards[key] ?? (start ? undefined : core.newCard(t)), clean, t);
+    progress.streak = core.bumpStreak(progress.streak, t);
+    finishItem();
     save();
-    board.set({ ...pos.at(-1), flip });
+    ui.step(1, 1);
+    ui.board.set({ ...pos.at(-1), flip });
     ui.html(`<h2 class="${clean ? 'right' : ''}">${clean ? 'Clean run' : `${plural(drill.missed.size, 'move')} to remember`}</h2>
-      ${clean ? '' : `<ul class="missed">${[...drill.missed].map(p => `<li><b>${moveNo(p)} ${esc(line.moves[p].san)}</b> ${esc(reason(line.moves[p]))}</li>`).join('')}</ul>`}
-      <p>Next review ${niceDay(card.due)}. ${progress.streak.count} day streak.</p>`);
+      ${clean ? '' : `<ul class="missed">${[...drill.missed].map(p => `<li><b>${moveNo(p)}${esc(line.moves[p].san)}</b> ${esc(reason(line.moves[p]))}</li>`).join('')}</ul>`}
+      ${line.plan ? `<p>${esc(line.plan)}</p>` : ''}<p class="hint">Next review ${niceDay(card.due)}.</p>`);
     const next = due().find(k => k !== key);
-    ui.buttons({ label: 'Drill again', go: () => drillPage(key) },
-      next ? { label: 'Next due line', go: `#/drill/${next}`, primary: true } : { label: 'Done', go: '#/', primary: true });
+    ui.buttons({ label: 'Again', go: () => drillPage(key) }, nextButton(next ? { label: 'Next due line', go: `#/drill/${next}` } : { label: 'Done', go: '#/' }));
   }
   show();
 }
 
-/* ---------- my games ---------- */
+/* ---------- puzzles ---------- */
 
-const loadedGames = () => (games?.months ? cachedGames(games) : games?.pgn ?? []);
+const THEMES = ['Hanging piece', 'Fork', 'Pin', 'Skewer', 'Discovered attack', 'Mate in 1', 'Mate in 2', 'Mate in 3'];
+let puzzles = null;
+const uci = m => m.from + m.to + (m.promotion ?? '');
 
-function gamesPage() {
-  page(`${h1('My games')}
-    <form id="import"><label>Chess.com username<input name="user" required autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="50" value="${esc(games?.user ?? '')}"></label>
-      <button class="button primary wide">Import last 3 months</button>
-      <p class="hint">Uses Chess.com's public game list. No password needed.</p></form>
-    <label class="button wide file">Upload a PGN file instead<input type="file" id="pgn" accept=".pgn,.txt,application/x-chess-pgn,text/plain"></label>
-    <p id="status" role="status"></p><div id="results"></div>`);
-  const form = main.querySelector('form'), status = main.querySelector('#status'), button = form.querySelector('button');
-  const tell = (text, bad = false) => { status.textContent = text; status.className = bad ? 'error' : ''; };
-
-  form.onsubmit = async e => {
-    e.preventDefault();
-    button.disabled = true;
-    try {
-      const list = await importGames(form.user.value, {
-        cache: games?.months ? games : null,
-        save: c => { games = c; store(GAMES, c); },
-        progress: text => tell(text + '...'),
-      });
-      tell(list.length ? `${plural(list.length, 'game')} from the last 3 months.` : 'No standard games in the last 3 months.');
-      showResults(list);
-    } catch (err) {
-      tell(err.message, true);
-    } finally {
-      button.disabled = false;
+/* One puzzle. `moves` is the solution in UCI, mine first. `good(uci)` says if another first move is also right. */
+function puzzleScreen({ title, detail, fen, lead, moves, good = () => false, ask, done }) {
+  const chess = new Chess(fen);
+  let last = null;
+  const push = u => { const m = chess.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }); last = [m.from, m.to]; return m; };
+  const side = lead ? (chess.turn() === 'w' ? 'b' : 'w') : chess.turn();
+  const answer = () => new Chess(chess.fen()).move({ from: moves[i].slice(0, 2), to: moves[i].slice(2, 4), promotion: moves[i][4] }).san;
+  const flip = side === 'b';
+  let i = 0, failed = false, revealed = false;
+  const ui = trainScreen({ title, detail, back: '#/', onMove(m) {
+    const mates = m.san.endsWith('#');
+    if (uci(m) !== moves[i] && !mates && !(i === 0 && good(uci(m)))) {
+      feedback('wrong');
+      failed = revealed = true;
+      show();
+      ui.board.wrong(m);
+      return ui.tell(`Not ${m.san}. Play ${answer()}`, '', 'wrong');
     }
-  };
-  main.querySelector('#pgn').onchange = async e => {
-    const [file] = e.target.files;
-    e.target.value = '';
-    const user = form.user.value.trim();
-    if (!file) return;
-    if (!user) { tell('Enter your username first, so we know which side you played.', true); return form.user.focus(); }
-    tell('Reading file...');
-    try {
-      const { games: list, skipped } = core.gamesFromPgn(await file.text(), user);
-      if (!list.length) return tell(`No standard games by "${user}" in that file. Check the username matches the one in the PGN.`, true);
-      games = { user, pgn: list };
-      store(GAMES, games);
-      tell(`${plural(list.length, 'game')} read from ${file.name}.${skipped ? ` ${skipped} skipped: other players, variants or unreadable.` : ''}`);
-      showResults(list);
-    } catch {
-      tell('That file could not be read as PGN.', true);
-    }
-  };
-  const list = loadedGames();
-  if (list.length) { tell(`${plural(list.length, 'saved game')}.`); showResults(list); }
+    push(uci(m));
+    feedback('right');
+    i = mates || uci(m) !== moves[i] ? moves.length : i + 1;
+    revealed = false;
+    ui.board.set({ fen: chess.fen(), last, flip, right: m.to });
+    ui.tell(m.san, '', 'right');
+    hint(true);
+    if (i >= moves.length) return later(end, 500);
+    later(() => { push(moves[i++]); feedback('move'); show(); }, 600);
+  } });
+  const hint = off => ui.buttons({ label: 'Show me', key: 'hint', go: () => { if (!off && !revealed) { failed = revealed = true; show(); } } });
+  function show() {
+    const m = moves[i];
+    ui.step(i, moves.length);
+    ui.board.set({ fen: chess.fen(), last, flip, movable: side, hint: revealed ? [m.slice(0, 2), m.slice(2, 4)] : null });
+    hint();
+    if (revealed) ui.tell(`Play ${answer()}`, '', 'wrong'); else ui.tell(i ? 'Keep going' : `${colour(side)} to move`, i ? '' : ask);
+  }
+  function end() {
+    ui.step(1, 1);
+    ui.html(`<h2 class="${failed ? '' : 'right'}">${failed ? 'Seen it now' : 'Solved'}</h2>${done(!failed)}`);
+    ui.buttons(null, nextButton(null) ?? { label: 'Next puzzle', go: route });
+  }
+  if (lead) {
+    ui.board.set({ fen, flip });
+    ui.tell(`${colour(side)} to move`, ask);
+    hint(true);
+    later(() => { push(lead); feedback('move'); show(); }, 500);
+  } else show();
+  return ui;
 }
 
-function showResults(list) {
-  const box = main.querySelector('#results');
-  if (!box) return; // the user moved to another page while the import ran
-  const { checked, slips } = core.analyse(list, repertoire());
-  const rates = core.winRates(list);
-  const left = by => checked.filter(c => c.dev.by === by).length;
-  const table = side => {
-    const rows = rates.filter(r => r.side === side);
-    return rows.length ? `<table><caption>As ${colour(side)}</caption><thead><tr><th scope="col">Opening</th><th scope="col">Games</th><th scope="col">W / D / L</th><th scope="col">Win rate</th></tr></thead>
-      <tbody>${rows.map(r => `<tr><th scope="row">${esc(r.opening)}</th><td>${r.games}</td><td>${r.win} / ${r.draw} / ${r.loss}</td><td><b>${r.rate}%</b></td></tr>`).join('')}</tbody></table>` : '';
-  };
-  const outcome = d => d.by === 'you' ? `You left at ${moveNo(d.ply)} ${d.played} (your line: ${d.expected.join(' or ')})`
-    : d.by === 'opponent' ? `Opponent left at ${moveNo(d.ply)} ${d.played}` : 'Stayed in your repertoire';
-  const SHOW = 100;
-  box.innerHTML = !list.length ? '' : `
-    <h2>Where you left your repertoire</h2>
-    <p>You left first in ${left('you')} of ${plural(checked.length, 'game')}. Your opponent left first in ${left('opponent')}.</p>
-    ${slips.length ? `<ul class="lines">${slips.slice(0, 20).map(s => `<li><div><b>Move ${(s.ply >> 1) + 1} as ${colour(s.side)}: ${esc(s.expected.join(' or '))}</b>
-      <span>You played ${esc([...s.played].join(', '))}. ${plural(s.count, 'game')}. ${esc(findLine(s.lineId).name)}.</span></div>
-      <a class="button" href="#/drill/${s.key}" aria-label="Drill move ${(s.ply >> 1) + 1}, ${esc(findLine(s.lineId).name)}">Drill</a></li>`).join('')}</ul>
-      ${slips.length > 20 ? `<p class="hint">Showing the 20 most common of ${slips.length} positions.</p>` : ''}` : ''}
-    <p class="hint">Do not play one of these openings? Open it under Openings and untick "Part of my repertoire".</p>
-    <h2>Win rate by opening</h2>${table('w')}${table('b')}
-    <details><summary>Every game</summary>${checked.length > SHOW ? `<p class="hint">Showing the first ${SHOW} of ${checked.length}.</p>` : ''}
-      <ul class="rows">${checked.slice(0, SHOW).map(({ game: g, dev }) => `<li><div><b>${g.url ? `<a href="${esc(g.url)}" target="_blank" rel="noopener">vs ${esc(g.opponent)}</a>` : `vs ${esc(g.opponent)}`}, ${g.result}</b>
-        <span>${esc(g.date)}, ${colour(g.side)}, ${esc(g.opening)}</span><span>${esc(outcome(dev))}</span></div></li>`).join('')}</ul></details>`;
-}
-
-/* ---------- backup ---------- */
-
-function backupPage() {
-  page(`${h1('Backup')}
-    <p class="lead">Progress lives only in this browser. Export a copy now and then, or to move to another device.</p>
-    <button class="button primary wide" id="export">Export progress</button>
-    <label class="button wide file">Import progress<input type="file" id="import" accept=".json,application/json"></label>
-    <p id="status" role="status"></p>
-    <h2>Put it on your home screen</h2>
-    <p>iPhone: tap Share in Safari, then Add to Home Screen. Android: open the Chrome menu, then Install app. It works offline after the first visit.</p>`);
-  main.querySelector('#export').onclick = () => {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([JSON.stringify(progress, null, 2)], { type: 'application/json' }));
-    a.download = `linewright-${today()}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-  };
-  main.querySelector('#import').onchange = async e => {
-    const [file] = e.target.files;
-    e.target.value = '';
-    if (!file) return;
-    const status = main.querySelector('#status');
-    status.className = '';
-    try {
-      const next = core.readProgress(JSON.parse(await file.text()));
-      if (!confirm('Replace the progress in this browser with the backup?')) return;
-      progress = next;
+function mistakePage(id) {
+  const m = mistakes().find(x => x.id === id) ?? Object.values(analysis.games).flatMap(g => g.mistakes.map(x => ({ ...x, game: g }))).find(x => x.id === id);
+  if (!m) return notFound();
+  const ui = puzzleScreen({
+    title: `${niceTime(m.game.end)}, ${m.game.opponent}`, detail: `Your game, move ${(m.ply >> 1) + 1}`,
+    fen: m.fen, moves: [m.accept[0]], good: u => m.accept.includes(u),
+    ask: 'You went wrong here. Find a better move.',
+    done(clean) {
+      const t = today();
+      progress.puzzles[id] = core.review(progress.puzzles[id], clean, t);
+      progress.streak = core.bumpStreak(progress.streak, t);
+      finishItem();
       save();
-      status.textContent = `Restored ${plural(Object.keys(next.cards).length, 'review card')} and ${plural(next.custom.length, 'added line')}.`;
+      return `<p>You played <b>${esc(m.played)}</b>. ${esc(m.why)}</p>
+        <p class="hint">${TYPES[m.type]}. Next review ${niceDay(progress.puzzles[id].due)}.${m.game.url ? ` <a href="${esc(m.game.url)}" target="_blank" rel="noopener">Open the game</a>` : ''}</p>`;
+    },
+  });
+  // Outside a session, go back to the list rather than repeat the same puzzle.
+  if (!active) { const show = ui.buttons; ui.buttons = (l, r) => show(l, r && { label: 'Done', go: '#/games' }); }
+}
+
+async function warmupPage() {
+  if (!puzzles) {
+    page(`${h1('Loading puzzles')}<p class="lead">About 2,000 positions, kept for offline use.</p>`);
+    try {
+      const res = await fetch('data/puzzles.json');
+      if (!res.ok) throw new Error(res.status);
+      puzzles = await res.json();
     } catch {
-      status.className = 'error';
-      status.textContent = 'That is not a Linewright backup file. Nothing was changed.';
+      page(`${h1('Puzzles did not load')}<p class="lead">Connect once so they can be saved for offline use.</p><button class="button primary" id="retry">Try again</button>`);
+      main.querySelector('#retry').onclick = route;
+      return;
     }
-  };
+    if (!/^#\/(warmup|train)/.test(location.hash)) return; // left while loading
+  }
+  const [id, fen, all, , theme] = plan.pickWarmup(puzzles, progress.warm);
+  const [lead, ...moves] = all.split(' ');
+  puzzleScreen({
+    title: 'Warm-up', detail: `Level ${progress.warm.rating}`, fen, lead, moves,
+    ask: theme > 4 ? 'Find the checkmate.' : 'Find the move that wins material.',
+    done(clean) {
+      const was = progress.warm.rating;
+      progress.warm = { rating: plan.warmStep(was, clean), seen: [...progress.warm.seen, id].slice(-1800) };
+      progress.streak = core.bumpStreak(progress.streak, today());
+      finishItem();
+      save();
+      return `<p>${THEMES[theme]}. Level ${was} to ${progress.warm.rating}.</p><p class="hint"><a href="https://lichess.org/training/${id}" target="_blank" rel="noopener">See it on Lichess</a></p>`;
+    },
+  });
+}
+
+/* ---------- the session ---------- */
+
+function trainPage() {
+  clearTimeout(timer);
+  const session = plan.sessionFor(progress.session, today());
+  const [line] = due(), fresh = newLine(), [mistake] = mistakes();
+  const kind = plan.nextStep(session, { lines: line || fresh, blunders: mistake });
+  if (kind === 'done') return sessionDone();
+  active = { kind, since: performance.now() };
+  if (kind === 'lines') return line ? drillPage(line) : learnPage(fresh.id);
+  if (kind === 'blunders') return mistakePage(mistake.id);
+  return warmupPage();
+}
+function sessionDone() {
+  active = null;
+  document.body.classList.remove('training');
+  const stop = plan.shouldStop(loadedGames(), today());
+  page(`<section class="done">${h1('Session done')}
+    <p>${stop ? 'You have lost two rapid games in a row today, so leave it there and play tomorrow.' : 'Now use it. Before every move, check what your opponent can take.'}</p>
+    ${stop ? '' : playLink('primary wide')}<a class="button wide" href="#/">Home</a></section>`);
 }
 
 /* ---------- routing ---------- */
 
-const notFound = () => page(`${h1('Nothing here')}<p class="lead">That line may have been deleted.</p><a class="button primary" href="#/">Go to Today</a>`);
+const notFound = () => page(`${h1('Not here any more')}<p class="lead">That line or puzzle was removed.</p><a class="button primary" href="#/">Home</a>`);
 
-const routes = { '': todayPage, openings: openingsPage, opening: openingPage, add: addPage, learn: learnPage, drill: drillPage, games: gamesPage, backup: backupPage };
+const routes = { '': homePage, train: trainPage, lines: linesPage, add: addPage, learn: learnPage, drill: drillPage, mistake: mistakePage, warmup: warmupPage, games: gamesPage, progress: progressPage, settings: settingsPage };
 function route() {
   clearTimeout(timer);
+  active = null;
+  refreshPage = null;
   document.body.classList.remove('training');
-  const [, name = '', arg = ''] = location.hash.split('/');
-  (routes[name] ?? notFound)(decodeURIComponent(arg));
-  const tab = { opening: 'openings', add: 'openings', learn: 'openings', drill: '' }[name] ?? name;
+  const [, name = '', arg] = location.hash.split('/');
+  (routes[name] ?? notFound)(arg && decodeURIComponent(arg));
+  const tab = { add: 'lines' }[name] ?? name;
   for (const a of document.querySelectorAll('nav a')) {
     if (a.hash === `#/${tab}`) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
 }
 
 load();
+save();
 route();
 addEventListener('hashchange', () => { say(''); route(); });
 addEventListener('storage', load); // another tab saved progress
 navigator.storage?.persist?.();
+if (Date.now() - (games?.tried ?? 0) > HOUR) syncGames(); else checkGames();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');

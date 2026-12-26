@@ -1,7 +1,8 @@
 // Network first, so a new deploy shows up at once. The cache is only for offline use.
 const CACHE = 'linewright';
 const SHELL = ['./', 'style.css', 'manifest.webmanifest', 'icons/icon.svg', 'vendor/chess.js',
-  'js/app.js', 'js/board.js', 'js/chesscom.js', 'js/core.js', 'js/openings.js'];
+  'vendor/stockfish/stockfish-19-lite-single.js', 'vendor/stockfish/stockfish-19-lite-single.wasm', 'data/puzzles.json',
+  'js/app.js', 'js/analyse.js', 'js/board.js', 'js/chesscom.js', 'js/core.js', 'js/openings.js', 'js/session.js'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));

@@ -20,6 +20,7 @@ export function createBoard(root, onMove) {
   let selected = null;
   let drag = null;
   let ignoreClick = false;
+  let dropped = false; // a dragged piece is already where it belongs, so it does not slide
 
   root.className = 'board';
   root.setAttribute('role', 'group');
@@ -47,16 +48,47 @@ export function createBoard(root, onMove) {
   function tryMove(from, to) {
     const options = targets(from).filter(m => m.to === to);
     select(null);
-    // shortcut: a promotion picks the hinted piece or a queen, add a picker if under-promotion lines matter
-    const move = options.find(m => m.san === state.prefer) ?? options.find(m => m.promotion === 'q') ?? options[0];
-    if (move) onMove(move);
-    return !!move;
+    if (options.length > 1) choose(options);
+    else if (options.length) onMove(options[0]);
+    return options.length > 0;
   }
 
-  function set({ fen, flip, movable = null, last = null, hint = null, prefer = null }) {
+  // Several moves between the same squares means a promotion, so ask which piece.
+  const picker = document.createElement('dialog');
+  picker.setAttribute('aria-label', 'Promote to');
+  root.append(picker);
+  function choose(options) {
+    picker.replaceChildren(...['q', 'n', 'r', 'b'].map(type => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('aria-label', NAMES[type]);
+      b.innerHTML = pieceSvg({ type, color: options[0].color });
+      b.onclick = () => { picker.close(); onMove(options.find(m => m.promotion === type)); };
+      return b;
+    }));
+    picker.showModal();
+  }
+
+  const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const badge = ok => `<svg class="badge ${ok ? 'ok' : 'no'}" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9"/><path d="${ok ? 'M5.5 10.5l3 3 6-7' : 'M6.5 6.5l7 7m0-7l-7 7'}"/></svg>`;
+  function mark(sq, ok) {
+    el(sq).classList.add(ok ? 'right' : 'wrong');
+    el(sq).insertAdjacentHTML('beforeend', badge(ok));
+  }
+  // The piece goes to the wrong square and comes back.
+  function wrong({ from, to }) {
+    mark(to, false);
+    if (dropped || calm()) { dropped = false; return; }
+    const a = el(from).getBoundingClientRect(), z = el(to).getBoundingClientRect();
+    el(from).classList.add('moving');
+    const slide = el(from).querySelector('.piece').animate([{ transform: 'none' }, { transform: `translate(${z.x - a.x}px, ${z.y - a.y}px)`, offset: 0.4 }, { transform: `translate(${z.x - a.x}px, ${z.y - a.y}px)`, offset: 0.6 }, { transform: 'none' }], { duration: 420, easing: 'ease-in-out' });
+    slide.onfinish = () => el(from)?.classList.remove('moving');
+  }
+
+  function set({ fen, flip, movable = null, last = null, hint = null, right = null }) {
     const moved = last && fen !== chess.fen();
     chess = new Chess(fen);
-    state = { flip, movable, prefer };
+    state = { flip, movable };
     squares.forEach((b, i) => {
       const n = flip ? 63 - i : i;
       const file = n % 8, rank = 8 - (n >> 3);
@@ -73,11 +105,13 @@ export function createBoard(root, onMove) {
     });
     if (!squares.some(b => b.tabIndex === 0)) squares[56].tabIndex = 0;
     select(null);
-    if (moved && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (right) mark(right, true);
+    if (moved && !dropped && !calm()) {
       const a = el(last[0]).getBoundingClientRect(), z = el(last[1]).getBoundingClientRect();
       el(last[1]).querySelector('.piece')?.animate(
-        [{ transform: `translate(${a.x - z.x}px, ${a.y - z.y}px)` }, { transform: 'none' }], { duration: 160, easing: 'ease-out' });
+        [{ transform: `translate(${a.x - z.x}px, ${a.y - z.y}px)` }, { transform: 'none' }], { duration: 180, easing: 'ease-out' });
     }
+    dropped = false;
   }
 
   root.addEventListener('click', e => {
@@ -114,7 +148,7 @@ export function createBoard(root, onMove) {
     piece.classList.remove('lifted');
     piece.style.transform = '';
     const over = e.type === 'pointerup' && document.elementFromPoint(e.clientX, e.clientY)?.closest('.sq');
-    if (over && over !== b && root.contains(over)) tryMove(b.dataset.sq, over.dataset.sq);
+    if (over && over !== b && root.contains(over)) { dropped = true; if (!tryMove(b.dataset.sq, over.dataset.sq)) dropped = false; }
     else select(null);
   };
   root.addEventListener('pointerup', drop);
@@ -133,5 +167,5 @@ export function createBoard(root, onMove) {
     squares[j].focus();
   });
 
-  return { set };
+  return { set, wrong, mark };
 }
