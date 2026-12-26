@@ -51,7 +51,7 @@ Opening `index.html` directly from disk does not work, because browsers block Ja
 | `js/openings.js` | The 48 lines, lesson text and plans |
 | `js/core.js` | Review schedule, saved progress, PGN, repertoire comparison |
 | `js/session.js` | The 25-minute session, weekly limit, Slav lock, warm-up level |
-| `js/analyse.js` | Engine control and mistake detection |
+| `js/mistakes.js` | Engine control and mistake detection |
 | `js/chesscom.js` | Chess.com import and cache |
 | `js/board.js` | The board and piece shapes |
 | `js/app.js` | Pages, storage and navigation |

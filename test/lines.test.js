@@ -62,5 +62,12 @@ test('bundled puzzles: 2,000 real Lichess positions with legal solutions', async
 test('index.html carries the version of the current code (npm run stamp)', async () => {
   const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
   assert.equal(html, stamped(html));
-  for (const f of ['app', 'analyse', 'board', 'chesscom', 'core', 'openings', 'session']) assert.match(html, new RegExp(`js/${f}\\.js\\?v=\\w{10}"`));
+  for (const f of ['app', 'mistakes', 'board', 'chesscom', 'core', 'openings', 'session']) assert.match(html, new RegExp(`js/${f}\\.js\\?v=\\w{10}"`));
+});
+
+test('no file has a name that ad blockers take for tracking', async () => {
+  // js/analyse.js was blocked on a real iPhone, which stopped the whole app.
+  const files = [await readFile(new URL('../index.html', import.meta.url), 'utf8'), await readFile(new URL('../sw.js', import.meta.url), 'utf8')].join().match(/[\w./-]+\.(js|css|json|wasm)/g);
+  assert.ok(files.length > 10);
+  assert.deepEqual(files.filter(f => /analy|track|metric|stat|pixel|beacon|telemetr|\bads?\b/i.test(f)), []);
 });

@@ -3,7 +3,7 @@
 const CACHE = 'linewright';
 const SHELL = ['./', 'style.css', 'manifest.webmanifest', 'icons/icon.svg', 'vendor/chess.js',
   'vendor/stockfish/stockfish-19-lite-single.js', 'vendor/stockfish/stockfish-19-lite-single.wasm', 'data/puzzles.json',
-  'js/app.js', 'js/analyse.js', 'js/board.js', 'js/chesscom.js', 'js/core.js', 'js/openings.js', 'js/session.js'];
+  'js/app.js', 'js/mistakes.js', 'js/board.js', 'js/chesscom.js', 'js/core.js', 'js/openings.js', 'js/session.js'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));

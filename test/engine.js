@@ -1,6 +1,6 @@
 // The same engine file the app ships, run as a Node process.
 import { spawn } from 'node:child_process';
-import { Engine } from '../js/analyse.js';
+import { Engine } from '../js/mistakes.js';
 
 export function startEngine() {
   const p = spawn(process.execPath, [new URL('../vendor/stockfish/stockfish-19-lite-single.js', import.meta.url).pathname]);

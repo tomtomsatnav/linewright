@@ -3,7 +3,7 @@ import { OPENINGS } from './openings.js';
 import { createBoard } from './board.js';
 import * as core from './core.js';
 import * as plan from './session.js';
-import { Engine, analyseGame, toAnalyse, gameId, readAnalysis, hungAverage, weekSummary, TYPES } from './analyse.js';
+import { Engine, analyseGame, toAnalyse, gameId, readAnalysis, hungAverage, weekSummary, TYPES } from './mistakes.js';
 import { importGames, cachedGames } from './chesscom.js';
 
 const { cardKey, moveNo } = core;

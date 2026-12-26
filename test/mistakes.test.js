@@ -1,7 +1,7 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { Chess } from '../vendor/chess.js';
-import { judge, analyseGame, toAnalyse, hungAverage, weekSummary, DEEP } from '../js/analyse.js';
+import { judge, analyseGame, toAnalyse, hungAverage, weekSummary, DEEP } from '../js/mistakes.js';
 import { startEngine } from './engine.js';
 
 const { engine, stop } = startEngine();
