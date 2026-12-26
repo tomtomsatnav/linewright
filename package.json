@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "python3 -m http.server 8123",
+    "stamp": "node stamp.js",
     "test": "npm run test:unit && npm run test:browser",
     "test:unit": "node --test test/*.test.js",
     "test:browser": "playwright test",

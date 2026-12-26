@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { Chess } from '../vendor/chess.js';
 import { OPENINGS } from '../js/openings.js';
 import { posKey } from '../js/core.js';
+import { stamped } from '../stamp.js';
 
 const lines = OPENINGS.flatMap(o => o.lines);
 
@@ -56,4 +57,10 @@ test('bundled puzzles: 2,000 real Lichess positions with legal solutions', async
     if (theme >= 5) assert.ok(chess.isCheckmate() && list.length === (theme - 4) * 2, id);
   }
   assert.ok(themes.every(n => n >= 100), String(themes));
+});
+
+test('index.html carries the version of the current code (npm run stamp)', async () => {
+  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  assert.equal(html, stamped(html));
+  for (const f of ['app', 'analyse', 'board', 'chesscom', 'core', 'openings', 'session']) assert.match(html, new RegExp(`js/${f}\\.js\\?v=\\w{10}"`));
 });

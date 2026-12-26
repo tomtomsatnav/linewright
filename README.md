@@ -21,7 +21,7 @@ It is plain HTML, CSS and JavaScript with no build step, account or server. "Lin
 4. After a minute or two the app is at `https://YOUR-NAME.github.io/linewright/`.
 5. Open it on your phone. iPhone: Safari, Share, **Add to Home Screen**. Android: Chrome menu, **Install app**.
 
-To update, push to `main`. The app picks up new files the next time it opens online.
+To update, run `npm run stamp` if you changed any code, then push to `main`. The app picks up new files the next time it opens online.
 
 ## Run and test locally
 

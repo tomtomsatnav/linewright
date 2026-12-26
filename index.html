@@ -10,21 +10,45 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=aa6f3deb38">
+<script type="importmap" id="files">
+{ "imports": {
+  "./js/analyse.js": "./js/analyse.js?v=aa6f3deb38",
+  "./js/board.js": "./js/board.js?v=aa6f3deb38",
+  "./js/chesscom.js": "./js/chesscom.js?v=aa6f3deb38",
+  "./js/core.js": "./js/core.js?v=aa6f3deb38",
+  "./js/openings.js": "./js/openings.js?v=aa6f3deb38",
+  "./js/session.js": "./js/session.js?v=aa6f3deb38",
+  "./vendor/chess.js": "./vendor/chess.js?v=aa6f3deb38"
+} }
+</script>
 <script>
-// If the app does not start, the browser may hold a mix of old and new files: fetch them all again, once.
-addEventListener('error', async () => {
+// If the app does not start, drop the offline copy (never the saved progress), fetch the page again and restart.
+// If that did not help, show what went wrong.
+addEventListener('error', async e => {
   const start = document.querySelector('#start');
-  if (!start) return; // already running
-  if (!sessionStorage.getItem('refetched')) {
-    sessionStorage.setItem('refetched', '1');
-    const files = performance.getEntriesByType('resource').map(r => r.name).filter(n => /\.(js|css)$/.test(n));
-    await Promise.allSettled([location.href, ...files].map(u => fetch(u, { cache: 'reload' })));
-    location.reload();
-  } else start.textContent = 'Linewright could not start. Check your connection, then reload the page. Your progress is safe.';
+  if (!start || start.dataset.busy) return; // running, or already on it
+  start.dataset.busy = '1';
+  if (Date.now() - (sessionStorage.getItem('refetched') ?? 0) > 60000) {
+    sessionStorage.setItem('refetched', Date.now());
+    start.textContent = 'Updating...';
+    await Promise.allSettled([navigator.serviceWorker?.getRegistrations().then(all => Promise.all(all.map(r => r.unregister()))), window.caches?.delete('linewright')]);
+    await fetch(location.pathname, { cache: 'reload' }).then(r => r.text()).catch(() => {});
+    return location.reload();
+  }
+  start.textContent = 'Linewright could not start. Your progress is safe. Wait a minute, then reload the page.';
+  const files = [...Object.values(JSON.parse(document.querySelector('#files').textContent).imports), document.querySelector('[type=module]').getAttribute('src')];
+  const read = u => fetch(u).then(r => (r.ok ? r.text() : `status ${r.status}`), err => `blocked: ${err.message}`);
+  const checks = await Promise.all(files.map(async f => {
+    const [kept, live] = await Promise.all([read(f), read(`${f}&${Date.now()}`)]);
+    return kept === live && kept.length > 99 ? '' : `${f}: ${kept.length < 99 ? kept : live.length < 99 ? live : 'old copy'}`;
+  }));
+  const detail = document.createElement('p');
+  detail.textContent = `Details: ${[e.message || `failed to load ${e.target?.src || e.target?.href || 'a file'}`, e.filename && `${e.filename.split('/').pop()}:${e.lineno}`, ...checks].filter(Boolean).join('; ')}`;
+  start.after(detail);
 }, true);
 </script>
-<script type="module" src="js/app.js"></script>
+<script type="module" src="js/app.js?v=aa6f3deb38"></script>
 </head>
 <body>
 <header class="top"><a href="#/"><img src="icons/icon.svg" alt="" width="28" height="28">Linewright</a><a href="#/settings">Settings</a></header>

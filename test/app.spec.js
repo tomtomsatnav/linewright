@@ -47,12 +47,14 @@ test('saved progress from the first version survives the update', async ({ page 
 
 test('a mix of old and new files repairs itself, and a lasting failure is explained', async ({ page }) => {
   let stale = 1;
-  await page.route('**/js/core.js', r => (stale-- > 0 ? r.fulfill({ contentType: 'text/javascript', body: 'export const old = 1;' }) : r.continue()));
+  await page.route('**/js/core.js*', r => (stale-- > 0 ? r.fulfill({ contentType: 'text/javascript', body: 'export const old = 1;' }) : r.continue()));
   await page.goto('/');
   await expect(page.locator('.train-now')).toBeVisible();
   stale = Infinity;
-  await page.reload();
+  await page.reload(); // repairs once, then explains
   await expect(page.locator('#start')).toContainText('could not start');
+  await expect(page.getByText(/^Details: .*(clampRating|export)/)).toBeVisible();
+  expect(await stored(page, 'progress')).toMatchObject({ version: 1 }); // repairing never clears saved progress
   page.errors.length = 0; // the failed starts above are the point of this test
 });
 
