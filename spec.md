@@ -1,30 +1,46 @@
-Build me a chess opening trainer inspired by Chessreps, with my own name, branding and original lesson text. Don't copy their courses or design.
+A chess trainer for one person: me. Own name, branding and lesson text. COMEBACK.md adds the blunder puzzles, warm-up, daily session and progress page.
 
 PLATFORM
-- Static web app in plain HTML/CSS/JS, no build step, ready for GitHub Pages
-- Mobile first, installable to my home screen
-- Progress saved in the browser, with JSON export/import
-- Give me the project as a zip with a README and deploy steps
+- Static web app in plain HTML/CSS/JS, no build step, on GitHub Pages
+- Mobile first, installable to my home screen, works offline
+- Progress saved in the browser, with JSON export/import. Updates never lose saved progress or settings
 
-TRAINING
-- Tap or drag board, legal moves only, playable as White or Black
-- Learn mode: shows each move with a one-sentence reason
-- Drill mode: I play from memory, the app plays the replies, and mistakes are shown and repeated
-- Spaced repetition per line, with a "due today" queue and streak
-- 6 starter openings, 4+ lines each: Italian, London, Queen's Gambit, Caro-Kann, Sicilian, King's Indian
+REPERTOIRE
+- London (White), Caro-Kann (Black v 1.e4), Slav (Black v 1.d4, and c6/d5 setups v 1.c4 and 1.Nf3). Nothing else is built in
+- 8+ lines per opening:
+  - London: early ...c5 and ...Qb6, King's Indian setups, ...Bf5, ...Bd6, Dutch
+  - Caro-Kann: Advance, Exchange, Panov, 3.Nc3, Two Knights, Fantasy
+  - Slav: main line, Exchange, quiet e3 lines, the London as Black, 1.c4, 1.Nf3
+- One consistent reply per position across all lines, with transpositions treated as the same position
+- Each line stops at a sensible middlegame, then shows my plan in 2 sentences
+- No position worse than -0.7 for my side, checked with Stockfish during development
 - Add my own lines by pasting PGN
 
+TRAINING
+- Tap or drag board, legal moves only
+- Learn mode: each move with a one-sentence reason
+- Drill mode: I play from memory, the app replies, and mistakes are shown and repeated
+- Spaced repetition per line, and a streak
+
+HOME
+- One main button, "Train now", with the number of lines due
+- Below it: my weakest lines, and where my recent games left my repertoire. Tapping one starts that drill
+
 CHESS.COM
-- I enter my username, no password
-- Use the public API at api.chess.com/pub to import my last 3 months of games, one request at a time
-- Show my win rate by opening and colour
-- Find where I first left my repertoire in each game, and turn that position into a drill
-- Cache results, and handle unknown users, rate limits and blocked requests clearly
+- Username remembered, no password. New games sync when I open the app, at most once an hour
+- Public API only, last 3 months, one request at a time, cached
+- Win rate by opening and colour
+- Unknown users, rate limits and blocked requests explained clearly
 - Fallback: upload a PGN file
 
-CHECKS
-- Validate every opening line with a chess rules library
-- Test the import with sample data, and tell me if you couldn't test it live
-- Test the main flows at phone width
+LOOK AND FEEL
+- The board is as large as possible, controls in thumb reach, no layout shift during a drill
+- Smooth piece movement, last-move and legal-move highlights, clear right and wrong feedback, optional sound, haptics where supported
+- One accent colour, one type family, consistent spacing, proper dark mode. No gradients, nested cards, emoji icons or filler text
+- Designed loading, empty, error and "all done today" states
+- Keyboard shortcuts on desktop, and reduced motion respected
 
-Do brief research, then build it all without stopping for approval. Leave out engine analysis, accounts and payments for v1.
+CHECKS
+- Every line validated with a chess rules library, and for one reply per position
+- Tests for old saved progress still loading
+- Main flows tested at phone width

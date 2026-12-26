@@ -1,6 +1,6 @@
 # Linewright
 
-A chess opening trainer for your phone. Learn a line with a reason for every move, drill it from memory, and find where your own Chess.com games leave your repertoire.
+A personal chess trainer: London, Caro-Kann and Slav lines, puzzles made from my own blunders, and warm-up tactics in one daily session.
 
 It is plain HTML, CSS and JavaScript with no build step, account or server. "Linewright" is a working name. To change it, search the project for `Linewright` and `linewright`, and replace `icons/`. Changing the `linewright.` storage keys in `js/app.js` resets saved progress.
 
@@ -29,7 +29,7 @@ To update, push to `main`. The app picks up new files the next time it opens onl
 npm start                      # http://localhost:8123, needs Python 3
 npm install                    # test tools only, the app itself has no install step
 npx playwright install webkit  # the Chrome tests use your installed Google Chrome
-npm test                       # rules, scheduling, PGN, import, then 390px browser tests
+npm test                       # lines, scheduling, engine, import, then 390px browser tests
 npm run test:live -- erik      # one real import from api.chess.com
 ```
 
@@ -37,21 +37,27 @@ Opening `index.html` directly from disk does not work, because browsers block Ja
 
 ## How it works
 
-- **Reviews.** A clean drill moves a line up through 1, 3, 7, 14, 30, 60 and 120 days. Any mistake brings it back tomorrow. Practising early never delays a review.
-- **Repertoire check.** Each game is compared by position with the lines for the colour you played, so transpositions count. Untick openings you do not play on their page.
-- **Chess.com.** Only the public API is used, one request at a time. Finished months are cached for good and the current month for 10 minutes. If Chess.com blocks the request, upload a PGN file instead.
-- **Your data.** Progress stays in the browser. Phones can clear it, so export a backup from the Backup tab now and then.
+- **Today's session.** "Train now" runs 25 minutes: 5 of opening lines, 10 of your own blunders, 10 of warm-up puzzles. Gaps are filled with warm-up. At most 4 new lines a week, London and Caro-Kann first. The Slav unlocks at 1000 rapid, or by hand.
+- **Reviews.** A clean run moves a line or blunder up through 1, 3, 7, 14, 30, 60 and 120 days. Any mistake brings it back tomorrow.
+- **Chess.com.** New games sync when the app opens, at most once an hour, through the public API. If that is blocked, upload a PGN file in Settings.
+- **Mistakes.** Stockfish runs in a Web Worker on your device and checks rapid games, newest first: the first 20, then new ones. It looks for hung pieces, free pieces, missed tactics and missed mates, and skips positions already clearly won or lost. Results are kept.
+- **Repertoire check.** Games are compared with your lines by position, so transpositions count.
+- **Your data.** Everything stays in this browser. Phones can clear it, so export a backup from Settings now and then. The save from the first version is also kept untouched under `linewright.progress.v1`.
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
-| `js/openings.js` | The starter lines and lesson text |
-| `js/core.js` | Scheduling, PGN, drills, repertoire comparison |
+| `js/openings.js` | The 48 lines, lesson text and plans |
+| `js/core.js` | Review schedule, saved progress, PGN, repertoire comparison |
+| `js/session.js` | The 25-minute session, weekly limit, Slav lock, warm-up level |
+| `js/analyse.js` | Engine control and mistake detection |
 | `js/chesscom.js` | Chess.com import and cache |
 | `js/board.js` | The board and piece shapes |
 | `js/app.js` | Pages, storage and navigation |
+| `data/puzzles.json` | 2,000 puzzles from the [Lichess database](https://database.lichess.org/#puzzles), CC0 |
 | `sw.js`, `manifest.webmanifest` | Offline use and installing |
 | `vendor/chess.js` | Chess rules, [chess.js](https://github.com/jhlywa/chess.js) 1.4.0, BSD-2-Clause |
+| `vendor/stockfish/` | Stockfish 19 lite, single-threaded WASM, unmodified from [stockfish.js](https://github.com/nmrugg/stockfish.js), GPL-3.0 |
 
-Not affiliated with Chess.com.
+Not affiliated with Chess.com or Lichess.
