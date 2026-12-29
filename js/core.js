@@ -225,8 +225,8 @@ export function buildBook(lines) {
       const key = posKey(chess.fen());
       if (!book.has(key)) book.set(key, []);
       if (ply === line.moves.length) break;
-      const { san } = line.moves[ply];
-      if (!book.get(key).some(m => m.san === san)) book.get(key).push({ san, lineId: line.id, ply });
+      const { san, why } = line.moves[ply];
+      if (!book.get(key).some(m => m.san === san)) book.get(key).push({ san, why, lineId: line.id, ply });
       chess.move(san);
     }
   }

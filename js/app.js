@@ -4,7 +4,7 @@ import { createBoard } from './board.js';
 import * as core from './core.js';
 import * as plan from './session.js';
 import { Engine, analyseGame, toAnalyse, gameId, readAnalysis, hungAverage, weekSummary, TYPES } from './mistakes.js';
-import { KINDS, isError, reviewGame, comment } from './review.js';
+import { KINDS, VERSION, isError, reviewGame, title, playedLike } from './review.js';
 import { importGames, cachedGames } from './chesscom.js';
 
 const { cardKey, moveNo } = core;
@@ -51,7 +51,7 @@ function load() {
   }
   games = parse(GAMES);
   analysis = readAnalysis(parse(ANALYSIS));
-  reviews = parse(REVIEWS) ?? {};
+  reviews = Object.fromEntries(Object.entries(parse(REVIEWS) ?? {}).filter(([, r]) => r.v === VERSION));
   progress.settings.user ||= games?.months ? games.user : '';
 }
 
@@ -212,7 +212,7 @@ async function runReviews() {
           if (bar) bar.value = review.part;
         },
       });
-      reviews = Object.fromEntries([...Object.entries(reviews), [id, result]].slice(-100)); // about 5 kB each
+      reviews = Object.fromEntries([...Object.entries(reviews), [id, result]].slice(-50)); // about 12 kB each
       store(REVIEWS, reviews);
     } catch (err) {
       if (err === PAUSED) continue;
@@ -388,6 +388,11 @@ function gamesPage(live) {
 const OLD_CUT = 40; // games fetched before reviews existed were cut here unless they were rapid
 const badge = (kind, cls = '') => `<svg class="badge kind ${kind} ${cls}" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9"/><text x="10" y="14">${KINDS[kind].sign}</text></svg>`;
 const score = n => (n === null ? 'none' : n.toFixed(1));
+// shortcut: only my rating is stored, so it stands in for the opponent's too. Store both if I play uneven pairings.
+const player = (name, accuracy, moves, rating) => {
+  const elo = playedLike(accuracy, moves, rating);
+  return `<div><dt>${name}</dt><dd class="big">${score(accuracy)}</dd><dd>${elo ? `Played like ${elo}` : rating ? 'Too short to rate' : ''}</dd></div>`;
+};
 
 // My winning chance through the game. Tap a point to go to that move.
 function drawChance(box, r, game, at, pick) {
@@ -426,13 +431,15 @@ function reviewPage(id, at) {
       ${cut ? `<p>Only the first 20 moves of this game were saved. ${game.url && progress.settings.user ? 'Sync to load the rest.' : 'Upload the PGN again in Settings to load the rest.'}</p>${progress.settings.user ? `<button class="button primary" data-sync ${sync.busy ? 'disabled' : ''}>Sync now</button><p>${syncLine()}</p>` : ''}`
         : review.failed === id ? '<p class="error">The engine stopped before the review was done.</p><button class="button primary" id="again">Try again</button>'
         : !r ? `<div class="check-row"><label><span>Reviewing ${plural(Math.ceil(sans.length / 2), 'move')}</span><progress id="reviewing" max="1" value="${review.part}"></progress></label></div>`
-        : `<dl class="facts"><div><dt>Your accuracy</dt><dd class="big">${score(r.you)}</dd></div><div><dt>${esc(game.opponent)}</dt><dd class="big">${score(r.them)}</dd></div></dl>
+        : `<dl class="facts">${player('Your accuracy', r.you, sans.filter((_, i) => mine(i)).length, game.rating)}${player(esc(game.opponent), r.them, sans.filter((_, i) => !mine(i)).length, game.rating)}</dl>
       <section><h2>Your winning chance</h2><p class="hint" id="readout">Tap the graph to go to a move.</p><div class="graph"></div></section>
       <a class="button primary wide" href="#/review/${id}/1">Step through the game</a>
       <div class="columns"><section><h2>Key moves</h2>
         ${key.length ? `<ul class="rows tight">${key.map(m => row({ href: `#/review/${id}/${m.i + 1}`, title: `${badge(m.kind, 'inline')} ${moveNo(m.i)}${esc(sans[m.i])}`, end: KINDS[m.kind].name })).join('')}</ul>` : '<p class="empty">No big mistakes and no standout moves.</p>'}</section>
       <section><h2>All moves</h2><table><thead><tr><th scope="col">Verdict</th><th scope="col">You</th><th scope="col">Opponent</th></tr></thead>
         <tbody>${Object.entries(KINDS).map(([k, { name }]) => `<tr><th scope="row">${badge(k, 'inline')} ${name}</th><td>${count(k, true)}</td><td>${count(k, false)}</td></tr>`).join('')}</tbody></table>
+        <details><summary>What the verdicts mean</summary><ul class="rules">${Object.entries(KINDS).map(([k, { name, rule }]) => `<li>${badge(k, 'inline')} <b>${name}.</b> ${rule}</li>`).join('')}</ul></details>
+        <p class="hint">"Played like" is a rough rating for this one game. It starts from your real rating at the time, for both players, and goes up or down with accuracy. Expect swings of a few hundred points.</p>
         <p class="hint">Judged on this device with Stockfish. Chess.com uses its own private formula, so its numbers differ.${game.url ? ` <a href="${esc(game.url)}" target="_blank" rel="noopener">Open the game</a>` : ''}</p></section></div>`}`, live);
     const again = main.querySelector('#again'), graph = main.querySelector('.graph');
     if (again) again.onclick = () => { askReview(id); show(); };
@@ -477,11 +484,11 @@ function stepPage(id, game, start) {
     aside('Find a better move', `You played ${sans[i - 1]} here.`, '', { label: 'Show best move', go: best });
   }
   function show() {
-    const m = r.moves[i - 1], said = m && comment(r, game, i - 1), mine = i % 2 ? !flip : flip;
+    const m = r.moves[i - 1], mine = i % 2 ? !flip : flip;
     ui.board.set({ ...pos[i], flip, tag: m && [pos[i].last[1], badge(m.kind)] });
     ui.step(r.chance[i], 100);
     detail.textContent = `${i ? `Move ${(i + 1) >> 1} of ${(sans.length + 1) >> 1}` : 'Start'}, your chance ${r.chance[i]}%`;
-    ui.html(`<div class="graph"></div><h2>${m ? `${badge(m.kind, 'inline')} ${esc(said.head)}` : 'Start of the game'}</h2>${said?.text ? `<p>${esc(said.text)}</p>` : ''}
+    ui.html(`<div class="graph"></div><h2>${m ? `${badge(m.kind, 'inline')} ${esc(title(r, game, i - 1))}` : 'Start of the game'}</h2>${m ? `<p>${esc(m.why)}</p>` : ''}
       ${m && isError(m.kind) ? `<div class="pair">${mine ? '<button class="button" id="retry">Try again</button>' : ''}<button class="button" id="best">Show best move</button></div>` : ''}`);
     drawChance(main.querySelector('.graph'), r, game, i, go);
     for (const [sel, fn] of [['#retry', retry], ['#best', best]]) { const b = main.querySelector(sel); if (b) b.onclick = fn; }

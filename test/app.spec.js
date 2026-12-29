@@ -205,6 +205,7 @@ test('game review: verdicts, accuracy, stepping, best move, try again, kept afte
   await page.getByRole('link', { name: /rival7 .*White, King Pawn loss/ }).tap();
   await expect(page.getByText('Your accuracy')).toBeVisible({ timeout: 30000 });
   await expect(page.locator('.facts .big')).toHaveText([/^\d{2,3}\.\d$/, /^\d{2,3}\.\d$/]);
+  await expect(page.getByText('Too short to rate')).toHaveCount(2); // four moves each
   const counts = await page.locator('tbody td').allTextContents();
   expect(counts.map(Number).reduce((a, b) => a + b)).toBe(8);
   await expect.poll(async () => Object.keys((await stored(page, 'analysis'))?.games ?? {}).length, { timeout: 30000 }).toBe(2);
@@ -214,7 +215,8 @@ test('game review: verdicts, accuracy, stepping, best move, try again, kept afte
   await page.getByRole('link', { name: /3\.Nxe5 (Mistake|Blunder)/ }).tap();
   expect(await stored(page, 'reviews')).toEqual(kept);
   await expect(heading(page)).toHaveText(/3\.Nxe5 is a (mistake|blunder)$/);
-  await expect(page.locator('#say')).toContainText('Nxe5 takes your knight');
+  await expect(page.locator('#say')).toContainText(/takes your knight|leaves the knight on e5 to be taken by Nxe5/);
+  await expect(page.locator('#say')).toContainText(/Your winning chance fell from \d+% to \d+%/);
   await expect(sq(page, 'e5').locator('.badge.kind')).toBeVisible();
   await expect(sq(page, 'e5')).toHaveAttribute('aria-label', 'e5, white knight');
 

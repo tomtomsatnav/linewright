@@ -110,6 +110,7 @@ summary { min-height: 44px; padding: .6rem 0; font-weight: 600; cursor: pointer;
 #chart .goal, #chart .axis { stroke: var(--rule); stroke-width: 1; }
 #chart .cursor { stroke: var(--soft); stroke-width: 1; }
 .facts .big { font-size: 2.25rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.rules { display: grid; gap: var(--s2); font-size: .92rem; }
 .graph { min-height: 72px; }
 .graph svg { display: block; background: var(--surface); cursor: pointer; touch-action: pan-y; }
 .graph polygon { fill: var(--rule); }

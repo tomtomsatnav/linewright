@@ -40,7 +40,7 @@ export const flip = s => (s.mate !== undefined ? { mate: -s.mate } : { cp: -s.cp
 export const uci = m => m.from + m.to + (m.promotion ?? '');
 const play = (chess, u) => chess.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] });
 
-function balance(fen, me) {
+export function balance(fen, me) {
   let n = 0;
   for (const c of fen.split(' ')[0]) if (/[a-z]/i.test(c)) n += VALUE[c.toLowerCase()] * ((c < 'a') === (me === 'w') ? 1 : -1);
   return n;
