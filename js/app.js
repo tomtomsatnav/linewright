@@ -4,6 +4,7 @@ import { createBoard } from './board.js';
 import * as core from './core.js';
 import * as plan from './session.js';
 import { Engine, analyseGame, toAnalyse, gameId, readAnalysis, hungAverage, weekSummary, TYPES } from './mistakes.js';
+import { KINDS, isError, reviewGame, comment } from './review.js';
 import { importGames, cachedGames } from './chesscom.js';
 
 const { cardKey, moveNo } = core;
@@ -18,8 +19,8 @@ const niceTime = end => niceDay(core.dayOf(new Date(end * 1000)));
 
 /* ---------- storage ---------- */
 
-const PROGRESS = 'linewright.progress', GAMES = 'linewright.games', ANALYSIS = 'linewright.analysis';
-let progress, games, analysis;
+const PROGRESS = 'linewright.progress', GAMES = 'linewright.games', ANALYSIS = 'linewright.analysis', REVIEWS = 'linewright.reviews';
+let progress, games, analysis, reviews;
 
 function say(text) {
   notice.textContent = text;
@@ -31,7 +32,7 @@ function store(key, value) {
   } catch {
     say(key === PROGRESS
       ? 'Progress could not be saved because browser storage is full or switched off. Export a backup from Settings.'
-      : 'Your games are loaded but too large to keep in this browser, so they will be fetched again next time.');
+      : 'This browser is out of storage, so your games or reviews will be loaded again next time.');
   }
 }
 const save = () => store(PROGRESS, progress);
@@ -50,6 +51,7 @@ function load() {
   }
   games = parse(GAMES);
   analysis = readAnalysis(parse(ANALYSIS));
+  reviews = parse(REVIEWS) ?? {};
   progress.settings.user ||= games?.months ? games.user : '';
 }
 
@@ -164,12 +166,15 @@ async function checkGames() {
   Object.assign(check, { busy: true, done: 0, total: first.queue.length, part: 0, error: '' });
   refresh();
   try {
-    engine ??= startEngine();
+    await reviewTurn();
+    const mine = engine ??= startEngine();
     for (let queue = first.queue; queue.length; queue = toAnalyse(loadedGames(), analysis).queue) {
       const game = queue[0];
       check.part = 0;
       check.total = check.done + queue.length;
-      analysis.games[gameId(game)] = await analyseGame(game, engine, (n, of) => {
+      analysis.games[gameId(game)] = await analyseGame(game, mine, async (n, of) => {
+        await reviewTurn(); // a review I am waiting for goes first
+        if (engine !== mine) throw new Error('engine');
         if (progress.settings.paused) throw PAUSED;
         check.part = n / of;
         paintCheck();
@@ -186,6 +191,41 @@ async function checkGames() {
   }
   check.busy = false;
   refresh();
+  reviewTurn();
+}
+
+// One engine does both jobs, so a review runs in a gap of the background check. Asking for another game drops this one.
+const review = { wanted: null, part: 0, failed: null };
+let turn = null;
+const reviewTurn = () => (turn ??= runReviews().finally(() => { turn = null; }));
+async function runReviews() {
+  while (review.wanted) {
+    const id = review.wanted, game = loadedGames().find(g => gameId(g) === id);
+    try {
+      engine ??= startEngine();
+      const result = await reviewGame(game, engine, {
+        book: core.buildBook(allLines()), known: analysis.games[id]?.mistakes,
+        tick(n, of) {
+          if (review.wanted !== id) throw PAUSED;
+          review.part = n / of;
+          const bar = main.querySelector('#reviewing');
+          if (bar) bar.value = review.part;
+        },
+      });
+      reviews = Object.fromEntries([...Object.entries(reviews), [id, result]].slice(-100)); // about 5 kB each
+      store(REVIEWS, reviews);
+    } catch (err) {
+      if (err === PAUSED) continue;
+      console.error(err);
+      review.failed = id;
+    }
+    if (review.wanted === id) review.wanted = null;
+    refresh();
+  }
+}
+function askReview(id) {
+  Object.assign(review, { wanted: id, part: 0, failed: null });
+  if (!check.busy) reviewTurn(); // otherwise the check picks it up after its current position
 }
 const checkHtml = () => {
   const { queue } = toAnalyse(loadedGames(), analysis);
@@ -317,27 +357,137 @@ function gamesPage(live) {
   const { checked } = compare(list), slips = slipsIn(list);
   const rates = core.winRates(list);
   const found = Object.values(analysis.games).sort((a, b) => b.end - a.end);
-  const flagged = found.filter(g => g.mistakes.length);
+  const flagged = found.filter(g => g.mistakes.length), here = new Set(list.map(gameId));
   const table = side => {
     const rows = rates.filter(r => r.side === side);
     return rows.length ? `<table><caption>As ${colour(side)}</caption><thead><tr><th scope="col">Opening</th><th scope="col">Games</th><th scope="col">W / D / L</th><th scope="col">Won</th></tr></thead>
       <tbody>${rows.map(r => `<tr><th scope="row">${esc(r.opening)}</th><td>${r.games}</td><td>${r.win} / ${r.draw} / ${r.loss}</td><td><b>${r.rate}%</b></td></tr>`).join('')}</tbody></table>` : '';
   };
+  const gameRow = (g, detail) => row({ href: `#/review/${gameId(g)}`, title: esc(g.opponent), detail, end: `${g.result}${reviews[gameId(g)]?.you ? `, ${reviews[gameId(g)].you.toFixed(1)}` : ''}` });
   const outcome = d => d.by === 'you' ? `You left at ${moveNo(d.ply)}${d.played}, your line plays ${d.expected.join(' or ')}`
     : d.by === 'opponent' ? `Opponent left at ${moveNo(d.ply)}${d.played}` : 'Stayed in your lines';
   page(`<div class="title">${h1('Games')}<button class="button" data-sync ${sync.busy || !progress.settings.user ? 'disabled' : ''}>Sync now</button></div>
     <p role="status" id="status">${list.length ? `${plural(list.length, 'game')} from the last 3 months. ` : games?.synced && !sync.busy ? 'No standard games in the last 3 months. ' : ''}${syncLine()}</p>
     ${checkHtml()}
-    ${list.length ? `<div class="columns"><section><h2>Your mistakes</h2>
-      ${flagged.length ? flagged.slice(0, 20).map(g => `<h3><a href="${esc(g.url)}" target="_blank" rel="noopener">${niceTime(g.end)}, ${esc(g.opponent)}</a></h3>
+    ${list.length ? `<div class="columns"><section><h2>Review a game</h2>
+      <ul class="rows tight">${list.slice(0, 5).map(g => gameRow(g, `${niceTime(g.end)}, ${colour(g.side)}, ${esc(g.opening)}`)).join('')}</ul>
+      <h2>Your mistakes</h2>
+      ${flagged.length ? flagged.slice(0, 20).map(g => `<h3><a href="${here.has(gameId(g)) ? `#/review/${gameId(g)}` : esc(g.url)}">${niceTime(g.end)}, ${esc(g.opponent)}</a></h3>
         <ul class="rows tight">${g.mistakes.map(m => row({ href: `#/mistake/${m.id}`, title: `${moveNo(m.ply)}${esc(m.played)}`, detail: TYPES[m.type], end: progress.puzzles[m.id] ? niceDay(progress.puzzles[m.id].due) : 'new' })).join('')}</ul>`).join('')
         : `<p class="empty">${found.length ? 'No clear mistakes found so far.' : list.some(g => g.class === 'rapid') ? 'Rapid games are checked one at a time. Results appear here.' : 'No rapid games to check.'}</p>`}</section>
     <section><h2>Where you left your lines</h2>
       ${slips.length ? `<ul class="rows">${slips.slice(0, 8).map(slipRow).join('')}</ul>` : '<p class="empty">You never left first.</p>'}
       <h2>Results by opening</h2>${table('w')}${table('b')}
-      <details><summary>Every game</summary><ul class="rows tight">${checked.slice(0, 100).map(({ game: g, dev }) => `<li><a href="${esc(g.url || '#/games')}" ${g.url ? 'target="_blank" rel="noopener"' : ''}><b>${esc(g.opponent)}</b><span>${esc(outcome(dev))}</span><em>${g.result}</em></a></li>`).join('')}</ul>
+      <details><summary>Every game</summary><ul class="rows tight">${checked.slice(0, 100).map(({ game: g, dev }) => gameRow(g, esc(outcome(dev)))).join('')}</ul>
       ${checked.length > 100 ? `<p class="hint">The newest 100 of ${checked.length}.</p>` : ''}</details></section></div>`
       : `<p class="empty">${progress.settings.user ? 'No games here yet.' : ''}</p><a class="button" href="#/settings">Open settings</a>`}`, live);
+}
+
+/* ---------- game review ---------- */
+
+const OLD_CUT = 40; // games fetched before reviews existed were cut here unless they were rapid
+const badge = (kind, cls = '') => `<svg class="badge kind ${kind} ${cls}" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9"/><text x="10" y="14">${KINDS[kind].sign}</text></svg>`;
+const score = n => (n === null ? 'none' : n.toFixed(1));
+
+// My winning chance through the game. Tap a point to go to that move.
+function drawChance(box, r, game, at, pick) {
+  const W = box.clientWidth, H = 72, x = i => 5 + (W - 10) * i / r.moves.length, y = c => 5 + (H - 10) * (100 - c) / 100;
+  const line = r.chance.map((c, i) => `${x(i).toFixed(1)},${y(c).toFixed(1)}`).join(' ');
+  const mine = r.moves.map((m, i) => ({ ...m, i })).filter(({ kind, i }) => (i % 2 ? 'b' : 'w') === game.side && ['brilliant', 'great', 'mistake', 'miss', 'blunder'].includes(kind));
+  box.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="Your winning chance through the game, ending at ${r.chance.at(-1)}%">
+    <polygon points="${x(0)},${H} ${line} ${x(r.moves.length)},${H}"/><line class="goal" x1="0" x2="${W}" y1="${y(50)}" y2="${y(50)}"/><polyline points="${line}"/>
+    <line class="cursor" y1="0" y2="${H}" x1="${x(at ?? 0)}" x2="${x(at ?? 0)}" visibility="${at === null ? 'hidden' : 'visible'}"/>
+    ${mine.map(m => `<circle class="kind ${m.kind}" r="4" cx="${x(m.i + 1)}" cy="${y(r.chance[m.i + 1])}"/>`).join('')}</svg>`;
+  const svg = box.firstChild, cursor = svg.querySelector('.cursor');
+  const near = e => Math.min(r.moves.length, Math.max(1, Math.round((e.clientX - svg.getBoundingClientRect().left - 5) / (W - 10) * r.moves.length)));
+  svg.onclick = e => pick(near(e));
+  const readout = main.querySelector('#readout');
+  if (readout) svg.onpointermove = e => {
+    const n = near(e);
+    for (const a of ['x1', 'x2']) cursor.setAttribute(a, x(n));
+    cursor.setAttribute('visibility', 'visible');
+    readout.textContent = `${moveNo(n - 1)}${game.moves.split(' ')[n - 1]}: ${r.chance[n]}%`;
+  };
+}
+
+function reviewPage(id, at) {
+  const game = loadedGames().find(g => gameId(g) === id);
+  if (!game) return notFound();
+  if (reviews[id] && at) return stepPage(id, game, Number(at));
+  const show = live => {
+    const r = reviews[id], sans = game.moves.split(' ');
+    const cut = !r && game.class !== 'rapid' && sans.length === OLD_CUT;
+    if (!r && !cut && review.wanted !== id && review.failed !== id) askReview(id);
+    const mine = i => (i % 2 ? 'b' : 'w') === game.side;
+    const count = (kind, me) => r.moves.filter((m, i) => m.kind === kind && mine(i) === me).length;
+    const key = r?.moves.map((m, i) => ({ ...m, i })).filter(m => mine(m.i) && ['brilliant', 'great', 'mistake', 'miss', 'blunder'].includes(m.kind));
+    page(`<a class="back" href="#/games">Games</a>${h1(game.opponent)}
+      <p class="lead">${{ win: 'You won', loss: 'You lost', draw: 'Draw' }[game.result]} as ${colour(game.side)}, ${niceTime(game.end)}. ${esc(game.opening)}.</p>
+      ${cut ? `<p>Only the first 20 moves of this game were saved. ${game.url && progress.settings.user ? 'Sync to load the rest.' : 'Upload the PGN again in Settings to load the rest.'}</p>${progress.settings.user ? `<button class="button primary" data-sync ${sync.busy ? 'disabled' : ''}>Sync now</button><p>${syncLine()}</p>` : ''}`
+        : review.failed === id ? '<p class="error">The engine stopped before the review was done.</p><button class="button primary" id="again">Try again</button>'
+        : !r ? `<div class="check-row"><label><span>Reviewing ${plural(Math.ceil(sans.length / 2), 'move')}</span><progress id="reviewing" max="1" value="${review.part}"></progress></label></div>`
+        : `<dl class="facts"><div><dt>Your accuracy</dt><dd class="big">${score(r.you)}</dd></div><div><dt>${esc(game.opponent)}</dt><dd class="big">${score(r.them)}</dd></div></dl>
+      <section><h2>Your winning chance</h2><p class="hint" id="readout">Tap the graph to go to a move.</p><div class="graph"></div></section>
+      <a class="button primary wide" href="#/review/${id}/1">Step through the game</a>
+      <div class="columns"><section><h2>Key moves</h2>
+        ${key.length ? `<ul class="rows tight">${key.map(m => row({ href: `#/review/${id}/${m.i + 1}`, title: `${badge(m.kind, 'inline')} ${moveNo(m.i)}${esc(sans[m.i])}`, end: KINDS[m.kind].name })).join('')}</ul>` : '<p class="empty">No big mistakes and no standout moves.</p>'}</section>
+      <section><h2>All moves</h2><table><thead><tr><th scope="col">Verdict</th><th scope="col">You</th><th scope="col">Opponent</th></tr></thead>
+        <tbody>${Object.entries(KINDS).map(([k, { name }]) => `<tr><th scope="row">${badge(k, 'inline')} ${name}</th><td>${count(k, true)}</td><td>${count(k, false)}</td></tr>`).join('')}</tbody></table>
+        <p class="hint">Judged on this device with Stockfish. Chess.com uses its own private formula, so its numbers differ.${game.url ? ` <a href="${esc(game.url)}" target="_blank" rel="noopener">Open the game</a>` : ''}</p></section></div>`}`, live);
+    const again = main.querySelector('#again'), graph = main.querySelector('.graph');
+    if (again) again.onclick = () => { askReview(id); show(); };
+    if (graph) drawChance(graph, r, game, null, n => { location.hash = `#/review/${id}/${n}`; });
+  };
+  refreshPage = show;
+  show();
+}
+
+function stepPage(id, game, start) {
+  const r = reviews[id], sans = game.moves.split(' '), flip = game.side === 'b';
+  const pos = positions({ moves: sans.map(san => ({ san })) });
+  let i = Math.min(sans.length, Math.max(0, Math.trunc(start) || 0));
+  const ui = trainScreen({ title: game.opponent, detail: '', back: `#/review/${id}`, onMove(m) {
+    const right = r.moves[i - 1].ok.includes(uci(m));
+    feedback(right ? 'right' : 'wrong');
+    if (!right) {
+      ui.board.wrong(m);
+      return aside(`Not ${m.san}`, 'Try again, or show the best move.', 'wrong', { label: 'Show best move', go: best });
+    }
+    const after = new Chess(pos[i - 1].fen);
+    after.move(m);
+    ui.board.set({ fen: after.fen(), last: [m.from, m.to], flip, right: m.to });
+    aside(`Yes, ${m.san}`, `You played ${sans[i - 1]} in the game.`, 'right');
+  } });
+  const bar = main.querySelector('.steps'), detail = main.querySelector('.train header p');
+  bar.classList.add('chance', game.side);
+  bar.setAttribute('aria-label', 'Your winning chance');
+  const go = n => { i = n; feedback('move'); show(); };
+  // The text area for the detours: showing the best move and trying again.
+  function aside(head, text, tone, extra) {
+    ui.tell(head, text, tone);
+    ui.buttons({ label: 'Back to the game', key: 'back', go: show }, extra);
+  }
+  function best() {
+    const chess = new Chess(pos[i - 1].fen), m = chess.move(r.moves[i - 1].best);
+    ui.board.set({ fen: chess.fen(), last: [m.from, m.to], flip, right: m.to });
+    aside(`${m.san} was best`, r.moves[i - 1].line ?? '', 'right');
+  }
+  function retry() {
+    ui.board.set({ ...pos[i - 1], flip, movable: game.side });
+    aside('Find a better move', `You played ${sans[i - 1]} here.`, '', { label: 'Show best move', go: best });
+  }
+  function show() {
+    const m = r.moves[i - 1], said = m && comment(r, game, i - 1), mine = i % 2 ? !flip : flip;
+    ui.board.set({ ...pos[i], flip, tag: m && [pos[i].last[1], badge(m.kind)] });
+    ui.step(r.chance[i], 100);
+    detail.textContent = `${i ? `Move ${(i + 1) >> 1} of ${(sans.length + 1) >> 1}` : 'Start'}, your chance ${r.chance[i]}%`;
+    ui.html(`<div class="graph"></div><h2>${m ? `${badge(m.kind, 'inline')} ${esc(said.head)}` : 'Start of the game'}</h2>${said?.text ? `<p>${esc(said.text)}</p>` : ''}
+      ${m && isError(m.kind) ? `<div class="pair">${mine ? '<button class="button" id="retry">Try again</button>' : ''}<button class="button" id="best">Show best move</button></div>` : ''}`);
+    drawChance(main.querySelector('.graph'), r, game, i, go);
+    for (const [sel, fn] of [['#retry', retry], ['#best', best]]) { const b = main.querySelector(sel); if (b) b.onclick = fn; }
+    ui.buttons(i > 0 && { label: 'Back', key: 'back', go: () => go(i - 1) }, i < sans.length ? { label: 'Next', go: () => go(i + 1) } : { label: 'Done', go: `#/review/${id}` });
+  }
+  show();
 }
 
 /* ---------- progress ---------- */
@@ -768,17 +918,17 @@ function sessionDone() {
 
 /* ---------- routing ---------- */
 
-const notFound = () => page(`${h1('Not here any more')}<p class="lead">That line or puzzle was removed.</p><a class="button primary" href="#/">Home</a>`);
+const notFound = () => page(`${h1('Not here any more')}<p class="lead">That line, puzzle or game was removed.</p><a class="button primary" href="#/">Home</a>`);
 
-const routes = { '': homePage, train: trainPage, lines: linesPage, add: addPage, learn: learnPage, drill: drillPage, mistake: mistakePage, warmup: warmupPage, games: gamesPage, progress: progressPage, settings: settingsPage };
+const routes = { '': homePage, train: trainPage, lines: linesPage, add: addPage, learn: learnPage, drill: drillPage, mistake: mistakePage, review: reviewPage, warmup: warmupPage, games: gamesPage, progress: progressPage, settings: settingsPage };
 function route() {
   clearTimeout(timer);
   active = null;
   refreshPage = null;
   document.body.classList.remove('training');
-  const [, name = '', arg] = location.hash.split('/');
-  (routes[name] ?? notFound)(arg && decodeURIComponent(arg));
-  const tab = { add: 'lines' }[name] ?? name;
+  const [, name = '', ...args] = location.hash.split('/');
+  (routes[name] ?? notFound)(...args.map(decodeURIComponent));
+  const tab = { add: 'lines', review: 'games' }[name] ?? name;
   for (const a of document.querySelectorAll('nav a')) {
     if (a.hash === `#/${tab}`) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }

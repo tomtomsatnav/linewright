@@ -62,7 +62,7 @@ test('bundled puzzles: 2,000 real Lichess positions with legal solutions', async
 test('index.html carries the version of the current code (npm run stamp)', async () => {
   const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
   assert.equal(html, stamped(html));
-  for (const f of ['app', 'mistakes', 'board', 'chesscom', 'core', 'openings', 'session']) assert.match(html, new RegExp(`js/${f}\\.js\\?v=\\w{10}"`));
+  for (const f of ['app', 'mistakes', 'board', 'chesscom', 'core', 'openings', 'review', 'session']) assert.match(html, new RegExp(`js/${f}\\.js\\?v=\\w{10}"`));
 });
 
 test('no file has a name that ad blockers take for tracking', async () => {

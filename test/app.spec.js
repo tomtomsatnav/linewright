@@ -196,6 +196,56 @@ test('import: username kept, engine finds the hung knight, mistake becomes a puz
   await expect(page.locator('#chart')).toContainText('1400');
 });
 
+test('game review: verdicts, accuracy, stepping, best move, try again, kept after a reload', async ({ page }) => {
+  test.setTimeout(90000); // the engine is several times slower in WebKit
+  const at = Date.parse('2026-12-26T12:00:00Z');
+  const g = (id, more) => ({ side: 'w', moves: 'e4 e5 Nf3 Nc6 Nxe5 Nxe5 d4 Ng6', class: 'rapid', rating: 500, result: 'loss', opening: 'King Pawn', opponent: `rival${id}`, date: '2026-12-21', end: at / 1000 - id, url: `https://www.chess.com/game/live/${id}`, ...more });
+  await seed(page, { progress: { ...saved, settings: { user: 'sampleplayer' } }, games: { user: 'sampleplayer', months: { '2026/12': { v: 3, at: 1, games: [g(7), g(8), g(9, { class: 'blitz', moves: Array(10).fill('Nf3 Nf6 Ng1 Ng8').join(' ') })] } }, tried: at, synced: at } });
+  await page.goto('/#/games'); // the background check starts at the same time and must not get in the way
+  await page.getByRole('link', { name: /rival7 .*White, King Pawn loss/ }).tap();
+  await expect(page.getByText('Your accuracy')).toBeVisible({ timeout: 30000 });
+  await expect(page.locator('.facts .big')).toHaveText([/^\d{2,3}\.\d$/, /^\d{2,3}\.\d$/]);
+  const counts = await page.locator('tbody td').allTextContents();
+  expect(counts.map(Number).reduce((a, b) => a + b)).toBe(8);
+  await expect.poll(async () => Object.keys((await stored(page, 'analysis'))?.games ?? {}).length, { timeout: 30000 }).toBe(2);
+
+  const kept = await stored(page, 'reviews');
+  await page.reload();
+  await page.getByRole('link', { name: /3\.Nxe5 (Mistake|Blunder)/ }).tap();
+  expect(await stored(page, 'reviews')).toEqual(kept);
+  await expect(heading(page)).toHaveText(/3\.Nxe5 is a (mistake|blunder)$/);
+  await expect(page.locator('#say')).toContainText('Nxe5 takes your knight');
+  await expect(sq(page, 'e5').locator('.badge.kind')).toBeVisible();
+  await expect(sq(page, 'e5')).toHaveAttribute('aria-label', 'e5, white knight');
+
+  await page.getByRole('button', { name: 'Try again' }).tap();
+  await expect(sq(page, 'f3')).toHaveAttribute('aria-label', 'f3, white knight');
+  await tapMove(page, 'f3', 'd4'); // loses the knight
+  await expect(heading(page)).toHaveText('Not Nd4');
+  const [ok] = kept['7'].moves[4].ok;
+  await tapMove(page, ok.slice(0, 2), ok.slice(2, 4));
+  await expect(heading(page)).toHaveText(/^Yes, /);
+  await page.getByRole('button', { name: 'Back to the game' }).tap();
+  await page.getByRole('button', { name: 'Show best move' }).tap();
+  await expect(heading(page)).toHaveText(`${kept['7'].moves[4].best} was best`);
+  await page.getByRole('button', { name: 'Back to the game' }).tap();
+
+  await page.getByRole('button', { name: 'Next' }).tap();
+  await expect(heading(page)).toContainText('3...Nxe5');
+  await page.keyboard.press('ArrowLeft');
+  await expect(heading(page)).toContainText('3.Nxe5');
+  const graph = await page.locator('.graph svg').boundingBox();
+  await page.touchscreen.tap(graph.x + graph.width - 3, graph.y + 30);
+  await expect(heading(page)).toContainText('4...Ng6');
+  await page.getByRole('link', { name: 'Done' }).tap();
+  await expect(page.getByText('Your accuracy')).toBeVisible();
+
+  await page.goto('/#/review/9'); // a blitz game saved by an older version, cut at move 20
+  await expect(page.getByText('Only the first 20 moves')).toBeVisible();
+  await page.goto('/#/review/nope');
+  await expect(page.getByRole('heading', { name: 'Not here any more' })).toBeVisible();
+});
+
 test('syncs again after an hour, not before', async ({ page }) => {
   const at = Date.parse('2026-12-26T12:00:00Z');
   const base = { ...saved, settings: { user: 'sampleplayer', paused: true } };

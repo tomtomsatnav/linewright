@@ -109,6 +109,14 @@ summary { min-height: 44px; padding: .6rem 0; font-weight: 600; cursor: pointer;
 #chart circle { fill: var(--accent); stroke: var(--bg); stroke-width: 2; }
 #chart .goal, #chart .axis { stroke: var(--rule); stroke-width: 1; }
 #chart .cursor { stroke: var(--soft); stroke-width: 1; }
+.facts .big { font-size: 2.25rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.graph { min-height: 72px; }
+.graph svg { display: block; background: var(--surface); cursor: pointer; touch-action: pan-y; }
+.graph polygon { fill: var(--rule); }
+.graph polyline { fill: none; stroke: var(--ink); stroke-width: 2; stroke-linejoin: round; }
+.graph .goal { stroke: var(--soft); stroke-width: 1; opacity: .5; }
+.graph .cursor { stroke: var(--accent); stroke-width: 2; }
+.graph circle { stroke: var(--surface); stroke-width: 1.5; }
 .readout { font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* Training: board first, text in the middle, buttons fixed under the thumb. */
@@ -126,6 +134,15 @@ summary { min-height: 44px; padding: .6rem 0; font-weight: 600; cursor: pointer;
 #say p + p { margin-top: var(--s2); }
 .actions { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); padding: var(--s2) var(--s3) var(--s3); min-height: 72px; }
 .actions .button { width: 100%; }
+.steps.chance { height: 12px; border-block: 1px solid var(--rule); }
+.chance.w, .chance.w::-webkit-progress-bar { background: var(--black); }
+.chance.w::-webkit-progress-value { background: var(--white); }
+.chance.w::-moz-progress-bar { background: var(--white); }
+.chance.b, .chance.b::-webkit-progress-bar { background: var(--white); }
+.chance.b::-webkit-progress-value { background: var(--black); }
+.chance.b::-moz-progress-bar { background: var(--black); }
+#say .graph { margin-bottom: var(--s2); }
+#say .pair { margin-top: var(--s2); }
 .missed { display: grid; gap: var(--s2); margin: var(--s2) 0; }
 .keys { display: none; }
 
@@ -158,6 +175,16 @@ dialog button { width: 72px; height: 72px; padding: 0; border: 0; background: no
 .badge path { fill: none; stroke: #fff; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 .badge.ok circle { fill: #1d6b45; }
 .badge.no circle { fill: #b23a12; }
+.badge.inline { position: static; width: 1.4rem; height: 1.4rem; vertical-align: -.3rem; }
+.badge text { fill: #fff; font: 700 11px/1 var(--font); text-anchor: middle; }
+.badge.kind circle, circle.kind { fill: #1d6b45; }
+.kind.brilliant circle, circle.brilliant { fill: #0b7a80; }
+.kind.great circle, circle.great { fill: #2f5fa8; }
+.kind.book circle { fill: #75583a; }
+.kind.inaccuracy circle { fill: #8a6100; }
+.kind.mistake circle, circle.mistake { fill: #b45309; }
+.kind.miss circle, circle.miss { fill: #9b3a6b; }
+.kind.blunder circle, circle.blunder { fill: #b3201f; }
 
 @media (min-width: 60rem) {
   body { padding-bottom: var(--s5); }

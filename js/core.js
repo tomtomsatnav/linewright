@@ -233,7 +233,7 @@ export function buildBook(lines) {
   return book;
 }
 
-const KEEP_PLIES = 40; // longer than any line; only rapid games keep every move, for the engine
+const LINE_PLIES = 40; // longer than any line
 
 // Many games share their first moves, so remember positions by move prefix.
 const seen = new Map();
@@ -256,7 +256,7 @@ function step(prefix, fen, san) {
 export function findDeviation(game, book) {
   let at = { id: '', fen: START };
   let opponent = null;
-  for (const [ply, raw] of game.moves.split(' ').filter(Boolean).slice(0, KEEP_PLIES).entries()) {
+  for (const [ply, raw] of game.moves.split(' ').filter(Boolean).slice(0, LINE_PLIES).entries()) {
     const known = book.get(posKey(at.fen));
     if (known && !known.length) return { by: 'nobody' };
     const next = step(at.id, at.fen, raw);
@@ -296,7 +296,7 @@ export function gameRecord({ headers, movetext }, user) {
   const result = { '1-0': 'w', '0-1': 'b', '1/2-1/2': 'draw' }[headers.Result];
   if (!side || !result || headers.FEN || (headers.Variant && headers.Variant !== 'Standard')) return null;
   const kind = timeClass(headers.TimeControl);
-  const moves = movetextLines(movetext)[0]?.slice(0, kind === 'rapid' ? 400 : KEEP_PLIES).map(m => m.san) ?? [];
+  const moves = movetextLines(movetext)[0]?.slice(0, 400).map(m => m.san) ?? [];
   if (!moves.length) return null;
   return {
     side, moves: moves.join(' '), class: kind,

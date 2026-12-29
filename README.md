@@ -41,6 +41,7 @@ Opening `index.html` directly from disk does not work, because browsers block Ja
 - **Reviews.** A clean run moves a line or blunder up through 1, 3, 7, 14, 30, 60 and 120 days. Any mistake brings it back tomorrow.
 - **Chess.com.** New games sync when the app opens, at most once an hour, through the public API. If that is blocked, upload a PGN file in Settings.
 - **Mistakes.** Stockfish runs in a Web Worker on your device and checks rapid games, newest first: the first 20, then new ones. It looks for hung pieces, free pieces, missed tactics and missed mates, and skips positions already clearly won or lost. Results are kept.
+- **Game review.** Open any game from the Games page for a verdict on every move, an accuracy score for both players, a graph of your winning chance, and a second try at your mistakes. It takes a few seconds to a minute, runs on your device and is kept for the last 100 games. Accuracy uses Lichess's formula, so it differs from Chess.com's. Reviews are not in the backup, because they can be made again.
 - **Repertoire check.** Games are compared with your lines by position, so transpositions count.
 - **Your data.** Everything stays in this browser. Phones can clear it, so export a backup from Settings now and then. The save from the first version is also kept untouched under `linewright.progress.v1`.
 
@@ -52,6 +53,7 @@ Opening `index.html` directly from disk does not work, because browsers block Ja
 | `js/core.js` | Review schedule, saved progress, PGN, repertoire comparison |
 | `js/session.js` | The 25-minute session, weekly limit, Slav lock, warm-up level |
 | `js/mistakes.js` | Engine control and mistake detection |
+| `js/review.js` | Game review: verdicts and accuracy |
 | `js/chesscom.js` | Chess.com import and cache |
 | `js/board.js` | The board and piece shapes |
 | `js/app.js` | Pages, storage and navigation |

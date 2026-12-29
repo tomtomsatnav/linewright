@@ -3,7 +3,7 @@ import { splitPgn, gameRecord, playMoves } from './core.js';
 
 const API = 'https://api.chess.com/pub/player/';
 const FRESH_MS = 10 * 60 * 1000;
-const FORMAT = 2;
+const FORMAT = 3;
 
 export class ImportError extends Error {
   constructor(kind, message) { super(message); this.kind = kind; }

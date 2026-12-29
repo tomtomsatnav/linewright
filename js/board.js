@@ -85,7 +85,7 @@ export function createBoard(root, onMove) {
     slide.onfinish = () => el(from)?.classList.remove('moving');
   }
 
-  function set({ fen, flip, movable = null, last = null, hint = null, right = null }) {
+  function set({ fen, flip, movable = null, last = null, hint = null, right = null, tag = null }) {
     const moved = last && fen !== chess.fen();
     chess = new Chess(fen);
     state = { flip, movable };
@@ -106,6 +106,7 @@ export function createBoard(root, onMove) {
     if (!squares.some(b => b.tabIndex === 0)) squares[56].tabIndex = 0;
     select(null);
     if (right) mark(right, true);
+    if (tag) el(tag[0]).insertAdjacentHTML('beforeend', tag[1]);
     if (moved && !dropped && !calm()) {
       const a = el(last[0]).getBoundingClientRect(), z = el(last[1]).getBoundingClientRect();
       el(last[1]).querySelector('.piece')?.animate(

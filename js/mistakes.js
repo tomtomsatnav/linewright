@@ -4,7 +4,7 @@ import { Chess } from '../vendor/chess.js';
 export const QUICK = 60000, DEEP = 300000; // nodes, not time, so results do not depend on the device
 const DROP = 10; // points of winning chance a move must lose to count
 const LOST = 12, WON = 88; // outside this range the game was already decided
-const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+export const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 export const PIECE = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 
 // Talks UCI to an engine. `send` posts a command; feed every output line to `receive`.
@@ -36,8 +36,8 @@ export class Engine {
 
 // Chance of winning in percent for the side to move, using Lichess's published formula.
 export const winChance = s => (s.mate !== undefined ? (s.mate > 0 ? 100 : 0) : 100 / (1 + Math.exp(-0.00368208 * s.cp)));
-const flip = s => (s.mate !== undefined ? { mate: -s.mate } : { cp: -s.cp });
-const uci = m => m.from + m.to + (m.promotion ?? '');
+export const flip = s => (s.mate !== undefined ? { mate: -s.mate } : { cp: -s.cp });
+export const uci = m => m.from + m.to + (m.promotion ?? '');
 const play = (chess, u) => chess.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] });
 
 function balance(fen, me) {
@@ -47,7 +47,7 @@ function balance(fen, me) {
 }
 
 // Follow a line and note my material at each point where the captures and checks have stopped.
-function follow(fen, pv, me) {
+export function follow(fen, pv, me) {
   const chess = new Chess(fen);
   const moves = [];
   for (const u of pv.slice(0, 12)) {
@@ -60,7 +60,7 @@ function follow(fen, pv, me) {
   });
   return { moves, quiet };
 }
-const numbered = (moves, ply) => moves.map((m, i) => {
+export const numbered = (moves, ply) => moves.map((m, i) => {
   const n = ply + i;
   return n % 2 ? (i ? m.san : `${(n >> 1) + 1}...${m.san}`) : `${(n >> 1) + 1}.${m.san}`;
 }).join(' ');
